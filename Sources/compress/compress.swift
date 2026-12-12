@@ -33,7 +33,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct compress : ShellCommand {
 
@@ -85,7 +84,7 @@ import Darwin
       switch k {
         case "b":
           if let b = UInt(v) {
-            options.bits = b
+            options.bits = b == 0 ? nil : b
           } else {
             errx(1, "illegal bit count -- \(v)")
           }
@@ -110,18 +109,16 @@ import Darwin
   func runCommand() throws(CmdErr) {
 
     var cat = options.cat
+    var eval = 0
 
     if options.args.isEmpty {
-      cat = true
       switch options.style {
         case .COMPRESS:
-          compress("/dev/stdin", "/dev/stdout", cat)
+          eval = compress(nil, nil, true)
         case .DECOMPRESS:
-          decompress("/dev/stdin", "/dev/stdout", cat)
+          eval = decompress(nil, nil, true)
       }
-      // FIXME: track the errors
-//      exit (eval);
-      return
+      throw CmdErr(eval, "")
     }
 
     /*
@@ -136,235 +133,292 @@ import Darwin
         case .COMPRESS:
           if argv == "-" {
             cat = true
-            compress("/dev/stdin", "/dev/stdout", cat)
-            break
+            eval = max(eval, compress(nil, nil, cat))
           } else if cat {
-            compress(FilePath(argv), FilePath("/dev/stdout"), cat)
-            break
-          }
-          if argv.hasSuffix(".Z") {
-
+            eval = max(eval, compress(FilePath(argv), nil, cat))
+          } else if argv.hasSuffix(".Z") {
             warnx("\(argv): name already has trailing .Z")
-            break
+            eval = max(eval, 1)
+          } else {
+            eval = max(eval, compress(FilePath(argv), FilePath(argv + ".Z"), cat))
           }
-          let newname = argv+".Z"
-          compress(FilePath(argv), FilePath(newname), cat)
-          break;
         case .DECOMPRESS:
           if argv == "-" {
             cat = true
-            decompress(FilePath("/dev/stdin"), FilePath("/dev/stdout"), cat)
-            break;
-          }
-          if !argv.hasSuffix(".Z") {
-            let newname = FilePath(argv+".Z")
-            decompress(newname,
-                       cat ? FilePath("/dev/stdout") : FilePath(argv), cat);
+            eval = max(eval, decompress(nil, nil, cat))
+          } else if !argv.hasSuffix(".Z") {
+            eval = max(eval, decompress(FilePath(argv + ".Z"), cat ? nil : FilePath(argv), cat))
           } else {
             let newname = String(argv.dropLast(2))
-            decompress(FilePath(argv),
-                       cat ? FilePath("/dev/stdout") : FilePath(newname), cat)
+            eval = max(eval, decompress(FilePath(argv), cat ? nil : FilePath(newname), cat))
           }
-          break;
       }
     }
-    // FIXME: track the errors (eval)
-//    exit (eval);
+    throw CmdErr(eval, "")
   }
 
-  func compress(_ inx : FilePath, _ out : FilePath, _ cat : Bool) {
-    /*      size_t nr;
-     struct stat isb, sb;
-     FILE *ifp, *ofp;
-     int exists, isreg, oreg;
-     u_char buf[1024];
-     */
+  /// The size of the buffers used to move data between files and the compressor.
+  let bufferSize = 8192
 
-    let sb = try? out.stat()
-   // let exists = sb != nil
-    if !options.force && sb != nil && sb!.type == .regular && !cat && !permission(out) {
-      warnx("\(out) already exists")
-      return
+  /// Opens the output file the way `fopen(path, "w")` does.
+  private func createOutput(_ out : FilePath) throws(POSIXErrno) -> FileDescriptor {
+    do {
+      return try FileDescriptor.open(out, .writeOnly, options: [.create, .truncate],
+                                     permissions: FilePermissions(rawValue: 0o666))
+    } catch {
+      throw POSIXErrno((error as? Errno) ?? .ioError)
+    }
+  }
+
+  /// Prints the `-v` summary line for a finished conversion.
+  private func report(_ name : String, original : Int, result : Int) {
+    var stderr = FileDescriptor.standardError
+    if original > result {
+      let pct = (Double(result) / Double(original) * 100.0).rounded(.toNearestOrEven)
+      print("\(name): \(Int(pct))% compression", to: &stderr)
+    } else if result > 0 {
+      let pct = (Double(original) / Double(result) * 100.0).rounded(.toNearestOrEven)
+      print("\(name): \(Int(pct))% expansion", to: &stderr)
+    }
+  }
+
+  /// Compresses `inx` (standard input if nil) into `out` (standard output if nil).
+  /// - Returns: 0 on success, 1 for an error, 2 if the output would have been larger than the input.
+  func compress(_ inx : FilePath?, _ out : FilePath?, _ cat : Bool) -> Int {
+    let inName = inx?.string ?? "/dev/stdin"
+    let outName = out?.string ?? "/dev/stdout"
+
+    let sb = try? out?.stat()
+    if !options.force, let sb, sb.type == .regular, !permission(outName) {
+      warnx("\(outName) already exists")
+      return 1
     }
     let oreg = sb == nil || sb?.type == .regular
 
-
-    guard let ifp = try? FileDescriptor.open(inx, .readOnly) else {
-      warn(inx.string)
-      return
-    }
-    defer { try? ifp.close() }
-
-    guard let isb = try? inx.stat() else {
-      warn(inx.string)
-      return
-    }
-
-    let isreg = isb.type == .regular
-
-    guard let ofp = ZStream(out, "w", options.bits) else {
-      warn(out.string)
-      return
-    }
-
-    defer { if !cat && oreg  { unlink(out.string) } }
-
-    let BUFSIZ = 10240
-      while true {
-        var buf : [UInt8]
-        do {
-          buf = try ifp.readUpToCount(BUFSIZ)
-        } catch(let e) {
-          warn("\(inx): \(e)")
-          return
-        }
-        if buf.count == 0 { break }
-        if -1 == ofp.zwrite(buf) {
-          warn(out.string)
-          return
-        }
+    let ifp : FileDescriptor
+    var isb : Stat? = nil
+    if let inx {
+      do {
+        ifp = try FileDescriptor.open(inx, .readOnly)
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, inName)
+        return 1
       }
+      guard let st = try? inx.stat(followTargetSymlink: true) else {
+        warn(inName)
+        try? ifp.close()
+        return 1
+      }
+      isb = st
+    } else {
+      ifp = .standardInput
+    }
+    func closeInput() { if inx != nil { try? ifp.close() } }
 
-    if (!cat && isreg) {
-      guard let sb = try? out.stat() else {
-        warn(out.string)
-        return
+    let ofd : FileDescriptor
+    if let out {
+      do {
+        ofd = try createOutput(out)
+      } catch {
+        warnc(error.code, outName)
+        closeInput()
+        return 1
+      }
+    } else {
+      ofd = .standardOutput
+    }
+
+    let ofp : ZStream
+    do {
+      ofp = try ZStream(ofd, "w", options.bits, closing: out != nil)
+    } catch {
+      warnc(error.code, outName)
+      if out != nil { try? ofd.close() ; if oreg { try? out?.removeFile() } }
+      closeInput()
+      return 1
+    }
+
+    /// Abandons a failed conversion, removing the partial output.
+    func fail() -> Int {
+      _ = ofp.zclose()
+      if !cat && oreg { try? out?.removeFile() }
+      closeInput()
+      return 1
+    }
+
+    while true {
+      let buf : [UInt8]
+      do {
+        buf = try ifp.readUpToCount(bufferSize)
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, inName)
+        return fail()
+      }
+      if buf.isEmpty { break }
+      if ofp.zwrite(buf) == -1 {
+        warnc(ofp.lastError?.code ?? Errno.ioError.rawValue, outName)
+        return fail()
+      }
+    }
+    closeInput()
+
+    if ofp.zclose() == -1 {
+      warnc(ofp.lastError?.code ?? Errno.ioError.rawValue, outName)
+      if !cat && oreg { try? out?.removeFile() }
+      return 1
+    }
+
+    if !cat, let isb, isb.type == .regular, let out {
+      guard let sb = try? out.stat(followTargetSymlink: true) else {
+        warn(outName)
+        if oreg { try? out.removeFile() }
+        return 1
       }
 
       if !options.force && sb.size >= isb.size {
-        if 0 != options.verbose {
+        if options.verbose != 0 {
           var stderr = FileDescriptor.standardError
-          print("\(inx): file would grow; left unmodified", to: &stderr)
+          print("\(inName): file would grow; left unmodified", to: &stderr)
         }
-        // FIXME: set error code
-//        eval = 2;
-        if 0 != unlink(out.string) {
-          warn(out.string)
-        }
-        return
+        do { try out.removeFile() } catch { warnc(error.code, outName) }
+        return 2
       }
 
-      setfile(out, isb);
+      setfile(out, isb)
 
-      if 0 != unlink(inx.string) {
-        warn(inx.string)
-      }
+      do { try inx?.removeFile() } catch { warnc(error.code, inName) }
 
-      if 0 != options.verbose {
-        var stderr = FileDescriptor.standardError
-        print(out, terminator: "", to: &stderr)
-        if isb.size > sb.size {
-          print("\(100 * sb.size / isb.size)% compression", to: &stderr)
-        }
-        else {
-          print("\(100 * isb.size / sb.size)% expansion", to: &stderr)
-        }
+      if options.verbose != 0 {
+        report(outName, original: Int(isb.size), result: Int(sb.size))
       }
     }
+    return 0
   }
 
-  func decompress(_ inx : FilePath, _ out : FilePath, _ cat : Bool) {
-    /*      size_t nr;
-     struct stat sb;
-     FILE *ifp, *ofp;
-     int exists, isreg, oreg;
-     u_char buf[1024];
-     */
-    let sb = try? out.stat() //  !stat(out, &sb);
-    if (!options.force && sb != nil && sb!.type == .regular && !cat && !permission(out)) {
-      warnx("\(out) already exists")
-      return
-    }
-   // let oreg = sb == nil || sb!.type == .regular
+  /// Decompresses `inx` (standard input if nil) into `out` (standard output if nil).
+  /// - Returns: 0 on success, 1 for an error.
+  func decompress(_ inx : FilePath?, _ out : FilePath?, _ cat : Bool) -> Int {
+    let inName = inx?.string ?? "/dev/stdin"
+    let outName = out?.string ?? "/dev/stdout"
 
-    guard let ifp = ZStream(inx, "r", options.bits) else {
-      warn(inx.string)
-      return
+    let sb = try? out?.stat()
+    if !options.force, let sb, sb.type == .regular, !permission(outName) {
+      warnx("\(outName) already exists")
+      return 1
+    }
+    let oreg = sb == nil || sb?.type == .regular
+
+    let ifd : FileDescriptor
+    var isb : Stat? = nil
+    if let inx {
+      do {
+        ifd = try FileDescriptor.open(inx, .readOnly)
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, inName)
+        return 1
+      }
+      isb = try? inx.stat(followTargetSymlink: true)
+    } else {
+      ifd = .standardInput
     }
 
-    defer { let _ = ifp.zclose() }
-    guard let sb = try? inx.stat() else {
-      warn(inx.string);
-      return
+    let ifp : ZStream
+    do {
+      ifp = try ZStream(ifd, "r", options.bits, closing: inx != nil)
+    } catch {
+      warnc(error.code, inName)
+      if inx != nil { try? ifd.close() }
+      return 1
     }
-    let isreg = sb.type == .regular
+
+    if inx != nil && isb == nil {
+      warn(inName)
+      _ = ifp.zclose()
+      return 1
+    }
 
     /*
      * Try to read the first few uncompressed bytes from the input file
      * before blindly truncating the output file.
      */
-
-    guard let nr = try? ifp.zread(Int(BUFSIZ)) else {
-      warn(inx.string)
-      return
+    let first : [UInt8]
+    do {
+      first = try ifp.zread(bufferSize) ?? []
+    } catch {
+      warnc(error.code, inName)
+      _ = ifp.zclose()
+      return 1
     }
 
-    guard let ofp = try? FileDescriptor.open(out, .writeOnly, options: [.create, .truncate],
-                                             permissions: FilePermissions(rawValue: 0o666)) else {
-      warn(out.string)
-      return
+    let ofp : FileDescriptor
+    if let out {
+      do {
+        ofp = try createOutput(out)
+      } catch {
+        warnc(error.code, outName)
+        _ = ifp.zclose()
+        return 1
+      }
+    } else {
+      ofp = .standardOutput
     }
-    defer { try? ofp.close() }
 
-    if !nr.isEmpty {
-      guard let _ = try? ofp.write(nr) else {
-        warn(out.string)
-        return;
+    func fail() -> Int {
+      if out != nil {
+        if !cat && oreg { try? out?.removeFile() }
+        try? ofp.close()
+      }
+      _ = ifp.zclose()
+      return 1
+    }
+
+    var chunk = first
+    while !chunk.isEmpty {
+      do {
+        try ofp.write(chunk)
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, outName)
+        return fail()
+      }
+      do {
+        chunk = try ifp.zread(bufferSize) ?? []
+      } catch {
+        warnc(error.code, inName)
+        return fail()
       }
     }
 
-    while true {
-      guard let nr = try? ifp.zread(Int(BUFSIZ)) else {
-        warn(inx.string)
-        return
-      }
-      if nr.isEmpty { break }
-      guard let _ = try? ofp.write(nr) else {
-        warn(out.string)
-        return
+    if out != nil {
+      do { try ofp.close() } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, outName)
+        if !cat && oreg { try? out?.removeFile() }
+        _ = ifp.zclose()
+        return 1
       }
     }
+    _ = ifp.zclose()
 
-    var stderr = FileDescriptor.standardError
+    if !cat, let isb, isb.type == .regular, let out, let inx {
+      setfile(out, isb)
 
-    if (!cat && isreg) {
-      setfile(out, sb)
+      do { try inx.removeFile() } catch { warnc(error.code, inName) }
 
-      if 0 != unlink(inx.string) {
-        warn(inx.string)
-      }
-      if 0 != options.verbose {
-        let isb = sb
-        if let sb = try? out.stat() {
-          print(out, to: &stderr)
-          if isb.size > sb.size {
-            print("\("%.0f".cFormat(Double(sb.size) / Double(isb.size) * 100.0))%% compression", to: &stderr)
-          }
-          else {
-            print("\("%.0f".cFormat(Double(isb.size) / Double(sb.size) * 100))%% expansion", to: &stderr)
-
-          }
-        }
+      if options.verbose != 0, let osb = try? out.stat(followTargetSymlink: true) {
+        report(outName, original: Int(isb.size), result: Int(osb.size))
       }
     }
-    return;
-
-/*    err:	if (ofp) {
-      if (!cat && oreg) {
-        (void)unlink(out);
-      }
-      (void)fclose(ofp);
-    }
- */
+    return 0
   }
 
+  /// Gives the output file the timestamps, ownership, mode and flags of the file it replaces.
   func setfile(_ name : FilePath, _ fsx : Stat) {
 
-    var fs = fsx
-    var tspec : (timespec, timespec) = (fs.st_atim, fs.st_mtim)
+    var permissions = fsx.permissions
 
-    if 0 != utimensat(AT_FDCWD, name.string, &tspec.0, 0) {
-      warn("utimensat: \(name)")
+    do {
+      try name.setTimes(modified: fsx.st_mtim, accessed: fsx.st_atim)
+    } catch {
+      warnc(error.code, "utimensat: \(name)")
     }
 
     /*
@@ -373,31 +427,38 @@ import Darwin
      * the mode; current BSD behavior is to remove all setuid bits on
      * chown.  If chown fails, lose setuid/setgid bits.
      */
-    if 0 != chown(name.string, UInt32(fs.userID.rawValue), UInt32(fs.groupID.rawValue)) {
-      if errno != EPERM {
-        warn("chown: \(name)")
+    do {
+      try name.setOwner(user: fsx.userID, group: fsx.groupID)
+    } catch {
+      if error.code != Errno.notPermitted.rawValue {
+        warnc(error.code, "chown: \(name)")
       }
-      fs.permissions.remove([.setUserID, .setGroupID])
-    }
-    if 0 != chmod(name.string, fs.permissions.rawValue) && errno != EOPNOTSUPP {
-      warn("chmod: \(name)")
+      permissions.remove([.setUserID, .setGroupID])
     }
 
-    if 0 != chflags(name.string, fs.flags.rawValue) && errno != EOPNOTSUPP {
-      warn("chflags: \(name)")
+    do {
+      try name.setPermissions(permissions)
+    } catch {
+      if error.code != Errno.notSupported.rawValue {
+        warnc(error.code, "chmod: \(name)")
+      }
+    }
+
+    do {
+      try name.setFlags(fsx.flags)
+    } catch {
+      if error.code != Errno.notSupported.rawValue {
+        warnc(error.code, "chflags: \(name)")
+      }
     }
   }
 
-  func permission(_ fname : FilePath) -> Bool {
-
-    if 0 == Darwin.isatty( Darwin.fileno(stderr) ) {
+  func permission(_ fname : String) -> Bool {
+    var stderr = FileDescriptor.standardError
+    if !stderr.isTerminal {
       return false
     }
-    var stderr = FileDescriptor.standardError
     print("overwrite \(fname)? ", terminator: "", to: &stderr)
-
-    /* Load user specified locale */
-    //      setlocale(LC_MESSAGES, "");
 
     let lin = readLine() ?? " "
 
@@ -405,7 +466,7 @@ import Darwin
     return rpmatch(lin) == .yes
   }
 
-  var usage : String { get { options?.style == .COMPRESS ? "usage: compress [-cfv] [-b bits] [file ...]" :
-    "usage: uncompress [-cfv] [-b bits] [file ...]" }
+  var usage : String { get { options?.style == .DECOMPRESS ? "usage: uncompress [-cfv] [-b bits] [file ...]" :
+    "usage: compress [-cfv] [-b bits] [file ...]" }
   }
 }

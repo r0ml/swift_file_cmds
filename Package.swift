@@ -98,7 +98,7 @@ func generateTargets() -> [Target] {
     if WIP.contains(i) { continue}
     let baseDeps : [Target.Dependency] = [.product(name: "CMigration", package: "CMigration"), .product(name: "Atomics", package: "swift-atomics")]
     var deps : [Target.Dependency] = baseDeps
-    if i == "df" {
+    if i == "df" || i == "du" {
       deps += [.product(name: "xo", package: "libxo")]
     }
     if i == "ls" {

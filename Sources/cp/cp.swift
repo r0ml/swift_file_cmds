@@ -51,8 +51,8 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
+import Synchronization
+import Darwin   // FIXME: umask and copyfile await CMigration wrappers
 
 /*#ifdef __APPLE__
 #include <copyfile.h>
@@ -76,7 +76,8 @@ PATH_T to = { to.p_path, emptystring, "" };
 
 let unix2003 = true // COMPAT_MODE("bin/cp", "unix2003");
 
-let info = ManagedAtomic(false)
+/// Set when SIGINFO arrives; cleared once the progress has been reported.
+let info = Mutex<Bool>(false)
 
 @main struct cp : ShellCommand {
 
@@ -122,7 +123,15 @@ let info = ManagedAtomic(false)
 
     var options = CommandOptions()
     let go = BSDGetopt("HLPRacfilNnprSsvXx")
-    while let (k,_) = try go.getopt() {
+    // an illegal option is a usage error (EX_USAGE)
+    func nextOption() throws(CmdErr) -> (Character, String)? {
+      do {
+        return try go.getopt()
+      } catch {
+        throw CmdErr(64, error.message)
+      }
+    }
+    while let (k,_) = try nextOption() {
       switch k {
         case "c":
           options.cflag = true
@@ -191,12 +200,12 @@ let info = ManagedAtomic(false)
         case "x":
           fts_options.insert(.XDEV)
         default:
-          throw CmdErr(1)
+          throw CmdErr(64)
       }
     }
     options.args = go.remaining
     if options.args.count < 2 {
-      throw CmdErr(1)
+      throw CmdErr(64)
     }
 
     if options.cflag && options.Xflag {
@@ -228,7 +237,7 @@ let info = ManagedAtomic(false)
     var t  = options.args.removeLast()
     if t.isEmpty { t = "." }
     options.have_trailing_slash = t.last == "/"
-    while t.last == "/" { t.removeLast() }
+    while t.count > 1 && t.last == "/" { t.removeLast() }
     options.target = t
     options.to_path = FilePath(t)
     options.fts_options = fts_options
@@ -237,7 +246,13 @@ let info = ManagedAtomic(false)
 
 
   func runCommand() throws(CmdErr) {
-    signal(SIGINFO, siginfo)
+    // Record each SIGINFO (control-T) so the copy can report on its progress.
+    let watcher = Task {
+      for await _ in Signal.information.notifications() {
+        info.withLock { $0 = true }
+      }
+    }
+    defer { watcher.cancel() }
 
     /*
      * Cp has two distinct cases:
@@ -258,10 +273,11 @@ let info = ManagedAtomic(false)
     var type : op
 
     do {
-      to_stat = try options.to_path.stat()
+      to_stat = try options.to_path.stat(followTargetSymlink: true)
     } catch(let e) {
       if e.rawValue != ENOENT {
-        err(1, options.to_path.string)
+        warnc(e.rawValue, options.to_path.string)
+        throw CmdErr(1, "")
       }
     }
     if to_stat == nil || to_stat?.type != .directory {
@@ -269,7 +285,8 @@ let info = ManagedAtomic(false)
        * Case (1).  Target is not a directory.
        */
       if options.args.count > 1 {
-        errx(1, "\(options.to_path.string) is not a directory")
+        warnc(ENOTDIR, options.to_path.string)
+        throw CmdErr(1, "")
       }
 
       /*
@@ -279,30 +296,27 @@ let info = ManagedAtomic(false)
        * we want pathname concatenations turned on but not for
        * the initial mkdir().
        */
-      if to_stat == nil {
-        var tmp_stat : Stat?
-        if (options.Rflag && (options.Lflag || options.Hflag)) {
-          tmp_stat = try? FilePath(options.args[0]).stat()
-        }
-        else {
-          tmp_stat = try? FilePath(options.args[0]).stat(followTargetSymlink: false)
-        }
-        if (tmp_stat?.type == .directory && options.Rflag) {
-          type = .DIR_TO_DNE
-        }
-        else {
-          type = .FILE_TO_FILE
-        }
+      let tmp_stat : Stat?
+      if options.Rflag && (options.Lflag || options.Hflag) {
+        tmp_stat = try? FilePath(options.args[0]).stat(followTargetSymlink: true)
       } else {
-        type = .FILE_TO_FILE
+        tmp_stat = try? FilePath(options.args[0]).stat(followTargetSymlink: false)
+      }
+      let sourceIsDirectory = tmp_stat?.type == .directory && options.Rflag
+
+      if to_stat == nil {
+        type = sourceIsDirectory ? .DIR_TO_DNE : .FILE_TO_FILE
+      } else {
+        /*
+         * The target exists and is not a directory.  Copying a directory onto
+         * it names the copy "target/source", which cannot be created.
+         */
+        type = sourceIsDirectory ? .FILE_TO_DIR : .FILE_TO_FILE
       }
 
-      if (options.have_trailing_slash && type == .FILE_TO_FILE) {
-        if (to_stat == nil) {
-          errx(1, "directory \(options.to_path) does not exist")
-        } else {
-          errx(1, "\(options.to_path) is not a directory")
-        }
+      if options.have_trailing_slash && type == .FILE_TO_FILE {
+        warnc(to_stat == nil ? ENOENT : ENOTDIR, options.to_path.string)
+        throw CmdErr(1, "")
       }
     } else {
       /*
@@ -319,7 +333,14 @@ let info = ManagedAtomic(false)
      * ensure that we set it with the first mkdir().
      */
     let k = copy(options.args, type, (type == .DIR_TO_DNE ? nil : to_stat))
-    exit(k ? 1 : 0)
+    throw CmdErr(k ? 1 : 0, "")
+  }
+
+  /// The permission bits that the umask leaves available.
+  private func umaskComplement() -> UInt16 {
+    let mask = ~umask(0o777)
+    umask(~mask)
+    return UInt16(truncatingIfNeeded: mask)
   }
 
   func copy(_ argv : [String], _ type : op, _ root_statx : Stat?) -> Bool {
@@ -327,31 +348,23 @@ let info = ManagedAtomic(false)
     var rootname : String? = nil
     var root_stat = root_statx
     var rootIsCreated = false
+    /// Where the part of a source path that is appended to the target begins.
+    var base = 0
 
-    /*
-     struct stat created_root_stat, to_stat;
-    FTS *ftsp;
-    FTSENT *curr;
-    int base = 0, dne, badcp, rval;
-    size_t nlen;
-    char *p, *recurse_path, *target_mid;
-    mode_t mask, mode;
-*/
     /*
      * Keep an inverted copy of the umask, for use in correcting
      * permissions on created directories when not using -p.
      */
-    let mask = ~umask(0777)
-    umask(~mask)
+    let mask = umaskComplement()
 
-    var recurse_path : FilePath? = nil
+    var recurse_path : String? = nil
 
-    var ftsp : FTSWalker! = nil
-
+    let ftsp : FTSWalker
     do {
       ftsp = try FTSWalker(path: argv, options: options.fts_options, sort: nil)
     } catch {
-      err(1, "fts_open")
+      warnc(error.code, "fts_open")
+      return true
     }
 
     var rval = false
@@ -361,53 +374,25 @@ let info = ManagedAtomic(false)
       switch curr.info {
         case .NS, .DNR, .ERR:
           warnc(curr.errno.code, curr.path)
-          badcp = true
           rval = true
           continue
         case .DC:			/* Warn, continue. */
           warnx("\(curr.path): directory causes a cycle")
-          badcp = true
           rval = true
           continue
         default:
           break
       }
-      /*#ifdef __APPLE__
 
-       #ifdef __clang__
-       #pragma clang diagnostic push
-       /* clang doesn't like fts_name[1], but we know better... */
-       #pragma clang diagnostic ignored "-Warray-bounds"
-       #endif
-       */
       /* Skip ._<file> when using copyfile and <file> exists */
-      if ((options.pflag || !options.Xflag) && (curr.level != CMigration.FTS_ROOTLEVEL) &&
-          curr.name == "._") {
-        /*#ifdef __clang__
-         #pragma clang diagnostic pop
-         #endif
-         */
-//        struct stat statbuf;
-//        char path[PATH_MAX];
-        var path : FilePath
-
-//        char *p = strrchr(curr->fts_path, '/');
-        if (curr.path.contains("/")) {
-  /*        size_t s = p + 2 - curr->fts_path;
-          if (s > sizeof(path)) {
-            s = sizeof(path);
-          }
-   */
-          path = FilePath(curr.path + curr.name.dropFirst(2))
-        } else {
-          path = FilePath(String(curr.name.dropFirst(2)))
-        }
-
-        if let statbuf = try? path.stat(followTargetSymlink: false) {
+      if (options.pflag || !options.Xflag) && curr.level != CMigration.FTS_ROOTLEVEL &&
+          curr.name.utf8.count > 2 && curr.name.hasPrefix("._") {
+        let directory = curr.path.lastIndex(of: "/").map { String(curr.path[...$0]) } ?? ""
+        let path = FilePath(directory + curr.name.dropFirst(2))
+        if (try? path.stat(followTargetSymlink: false)) != nil {
           continue
         }
       }
-      // #endif /* __APPLE__ */
 
       /*
        * Stash the root basename off for detecting recursion later.
@@ -416,18 +401,19 @@ let info = ManagedAtomic(false)
        * rolling with -L or -H.  The later bits will need this bit in
        * particular.
        */
-
-      if (curr.level == CMigration.FTS_ROOTLEVEL) {
+      if curr.level == CMigration.FTS_ROOTLEVEL {
         rootname = curr.name
       }
 
       var target = options.to_path
+      /// How the target is named by -v (the new directory is shown with a trailing slash).
+      var targetName = target.string
 
       /*
        * If we are in case (2) or (3) above, we need to append the
        * source name to the target name.
        */
-      if (type != .FILE_TO_FILE) {
+      if type != .FILE_TO_FILE {
         /*
          * Need to remember the roots of traversals to create
          * correct pathnames.  If there's a directory being
@@ -447,30 +433,38 @@ let info = ManagedAtomic(false)
          * Since the first level MUST be FTS_ROOTLEVEL, base
          * is always initialized.
          */
-
-        var base = ""
-        if (curr.level == CMigration.FTS_ROOTLEVEL) {
-          if (type != .DIR_TO_DNE) {
-//            let p = curr.path.split(separator: "/").last
-//            p = strrchr(curr->fts_path, '/');
-
-            base = curr.path.split(separator: "/").dropLast().joined(separator: "/")
-            if base == ".." { base = "." }
+        let sourcePath = Array(curr.path.utf8)
+        if curr.level == CMigration.FTS_ROOTLEVEL {
+          if type != .DIR_TO_DNE {
+            base = sourcePath.lastIndex(of: UInt8(ascii: "/")).map { $0 + 1 } ?? 0
+            if String(decoding: sourcePath[base...], as: UTF8.self) == ".." {
+              base += 1
+            }
           } else {
-            base = curr.path
+            base = sourcePath.count
           }
         }
 
-        let p = curr.path.split(separator: "/").last!
-        target.append(String(p))
-
-        if target.string.count >= PATH_MAX {
-          warnx("\(target): name too long (not copied)")
-          badcp = true
+        let tail = Array(sourcePath[min(base, sourcePath.count)...])
+        var joined = Array(options.to_path.string.utf8)
+        if tail.first != UInt8(ascii: "/") && joined.last != UInt8(ascii: "/") {
+          joined.append(UInt8(ascii: "/"))
+        }
+        joined += tail
+        if joined.count >= PATH_MAX {
+          warnx("\(String(decoding: joined, as: UTF8.self)): name too long (not copied)")
           rval = true
           continue
         }
-//        STRIP_TRAILING_SLASH(to);
+        targetName = String(decoding: joined, as: UTF8.self)
+        /* STRIP_TRAILING_SLASH */
+        while joined.count > 1 && joined.last == UInt8(ascii: "/") {
+          joined.removeLast()
+        }
+        target = FilePath(String(decoding: joined, as: UTF8.self))
+        if !(type == .DIR_TO_DNE && curr.level == CMigration.FTS_ROOTLEVEL) {
+          targetName = target.string
+        }
 
         /*
          * We're on the verge of recursing on ourselves.  Either
@@ -479,13 +473,12 @@ let info = ManagedAtomic(false)
          * the path of the immediate descendant to make our
          * lives a little less complicated looking.
          */
-        if let root_stat,
-            (curr.info == .D &&
-            root_stat.deviceID == curr.statp.deviceID &&
-            root_stat.inode == curr.statp.inode) {
+        if let root_stat, curr.info == .D,
+           root_stat.deviceID == curr.statp.deviceID,
+           root_stat.inode == curr.statp.inode {
           assert(recurse_path == nil)
 
-          if (rootIsCreated) {
+          if rootIsCreated {
             /*
              * This directory didn't exist when we
              * started, we created it as part of
@@ -496,18 +489,16 @@ let info = ManagedAtomic(false)
             continue
           }
 
-          // FIXME: target?
-          recurse_path = FilePath("\(options.to_path)/\(rootname!)")
+          recurse_path = "\(target.string)/\(rootname ?? "")"
         }
 
-        // FIXME: target?
-        if recurse_path != nil && options.to_path == recurse_path {
+        if let recurse_path, target.string == recurse_path {
           curr.setAction(.SKIP)
-          continue;
+          continue
         }
       }
 
-      if (curr.info == .DP) {
+      if curr.info == .DP {
         /*
          * We are nearly finished with this directory.  If we
          * didn't actually copy it, or otherwise don't need to
@@ -525,46 +516,39 @@ let info = ManagedAtomic(false)
          * honour setuid, setgid and sticky bits, but we
          * normally want to preserve them on directories.
          */
-        if (options.pflag) {
-          if (setfile(curr.statp, nil, target)) {
+        if options.pflag {
+          if setfile(curr.statp, nil, target) {
             rval = true
           }
-          // #ifdef __APPLE__
           /* setfile will fail if writeattr is denied */
-          if (copyfile(curr.path, target.string, nil, UInt32(COPYFILE_ACL) ) < 0) {
-            warn("\(curr.path): unable to copy ACL to \(target)")
+          if copyfile(curr.path, target.string, nil, UInt32(COPYFILE_ACL)) < 0 {
+            warnc(errno, "\(curr.path): unable to copy ACL to \(target)")
             rval = true
           }
-          /*#else  /* !__APPLE__ */
-           if (preserve_dir_acls(curr->fts_statp,
-           curr->fts_accpath, to.p_path) != 0)
-           rval = 1;
-           #endif /* __APPLE__ */
-           */
         } else {
-          let mode = curr.statp.permissions
-          if mode.containsAny(of: [.setUserID, .setGroupID, .saveText]) ||
-              mode != [.ownerReadWriteExecute] {
-            if (chmod(target.string, mode.subtracting([.setUserID, .setGroupID, .saveText]).rawValue) != 0) {
-              warn("chmod: \(target.string)")
+          let mode = curr.statp.permissions.rawValue
+          if (mode & 0o7000) != 0 || ((mode | 0o700) & mask) != (mode & mask) {
+            do {
+              try target.setPermissions(FilePermissions(rawValue: mode & mask), followTargetSymlink: true)
+            } catch {
+              warnc(error.code, "chmod: \(target)")
               rval = true
             }
           }
         }
-        continue;
+        continue
       }
 
       /* Check if source and destination are identical. */
-      if let to_stat = try? target.stat(),
+      if let to_stat = try? target.stat(followTargetSymlink: true),
           to_stat.deviceID == curr.statp.deviceID &&
           to_stat.inode == curr.statp.inode {
         warnx("\(target) and \(curr.path) are identical (not copied).")
-        badcp = true
         rval = true
         if curr.statp.type == .directory {
           curr.setAction(.SKIP)
         }
-        continue;
+        continue
       }
 
       /* Not an error but need to remember it happened. */
@@ -573,28 +557,27 @@ let info = ManagedAtomic(false)
 
       switch curr.statp.type {
         case .symbolicLink:
-          if (options.fts_options.contains(.LOGICAL) ||
-              (options.fts_options.contains(.COMFOLLOW) &&
-               curr.level == 0)) {
+          if options.fts_options.contains(.LOGICAL) ||
+              (options.fts_options.contains(.COMFOLLOW) && curr.level == 0) {
             /*
              * We asked FTS to follow links but got
              * here anyway, which means the target is
              * nonexistent or inaccessible.  Let
              * copy_file() deal with the error.
              */
-            if (copy_file(curr, dne, target)) {
+            if copy_file(curr, dne, target) {
               badcp = true
               rval = true
             }
           } else {
             /* Copy the link. */
-            if (copy_link(curr, !dne, target)) {
+            if copy_link(curr, !dne, target) {
               badcp = true
               rval = true
             }
           }
         case .directory:
-          if (!options.Rflag) {
+          if !options.Rflag {
             warnx("\(curr.path) is a directory (not copied).")
             curr.setAction(.SKIP)
             badcp = true
@@ -609,14 +592,16 @@ let info = ManagedAtomic(false)
            * 555) and not causing a permissions race.  If the
            * umask blocks owner writes, we fail.
            */
-          if (dne) {
+          if dne {
             let mode = curr.statp.permissions.union([.ownerRead, .ownerWrite, .ownerExecute])
-            if (mkdir(target.string, mode.rawValue) != 0) {
-              warn(target.string)
+            do {
+              try target.makeDirectory(mode)
+            } catch {
+              warnc(error.code, target.string)
               curr.setAction(.SKIP)
               badcp = true
               rval = true
-              break;
+              break
             }
             /*
              * First DNE with a NULL root_stat is the root
@@ -626,17 +611,16 @@ let info = ManagedAtomic(false)
              * first directory we created and use that.
              */
             if root_stat == nil {
-              guard let created_root_stat = try? target.stat() else {
-//              stat(to.p_path, &created_root_stat) != 0) {
-                warn(target.string)
+              do {
+                root_stat = try target.stat(followTargetSymlink: true)
+                rootIsCreated = true
+              } catch {
+                warnc(error.rawValue, target.string)
                 curr.setAction(.SKIP)
                 badcp = true
                 rval = true
-                break;
+                break
               }
-              root_stat = created_root_stat
-              rootIsCreated = true
-
             }
 
           } else if to_stat?.type != .directory {
@@ -652,25 +636,23 @@ let info = ManagedAtomic(false)
            * directory, or if the -p flag is in effect.
            */
           curr.number = (options.pflag || dne) ? 1 : 0
-          // #ifdef __APPLE__
-          if (!options.Xflag) {
-            if (copyfile(curr.path, target.string, nil, UInt32(COPYFILE_XATTR)) < 0) {
-              warn("\(curr.path): unable to copy extended attributes to \(target)")
+          if !options.Xflag {
+            if copyfile(curr.path, target.string, nil, UInt32(COPYFILE_XATTR)) < 0 {
+              warnc(errno, "\(curr.path): unable to copy extended attributes to \(target)")
               badcp = true
               rval = true
             }
 
             /* ACL and mtime set in postorder traversal */
           }
-          // #endif /* __APPLE__ */
         case .blockSpecial, .characterSpecial:
-          if (options.Rflag && !options.sflag) {
-            if (copy_special(curr.statp, !dne, target)) {
+          if options.Rflag && !options.sflag {
+            if copy_special(curr.statp, !dne, target) {
               badcp = true
               rval = true
             }
           } else {
-            if (copy_file(curr, dne, target)) {
+            if copy_file(curr, dne, target) {
               badcp = true
               rval = true
             }
@@ -678,31 +660,26 @@ let info = ManagedAtomic(false)
         case .socket:
           warnx("\(curr.path) is a socket (not copied).")
         case .fifo:
-          if (options.Rflag && !options.sflag) {
-            if (copy_fifo(curr.statp, !dne, target)) {
+          if options.Rflag && !options.sflag {
+            if copy_fifo(curr.statp, !dne, target) {
               badcp = true
               rval = true
             }
           } else {
-            if (copy_file(curr, dne, target)) {
+            if copy_file(curr, dne, target) {
               badcp = true
               rval = true
             }
           }
-          break;
         default:
-          if (copy_file(curr, dne, target)) {
+          if copy_file(curr, dne, target) {
             badcp = true
             rval = true
           }
-          break;
       }
-      if (options.vflag && !badcp) {
-        print("\(curr.path) -> \(target)")
+      if options.vflag && !badcp {
+        print("\(curr.path) -> \(targetName)")
       }
-    }
-    if (errno != 0) {
-      err(1, "fts_read")
     }
     return rval
   }
@@ -716,6 +693,3 @@ usage: cp [-R [-H | -L | -P]] [-f | -i | -n] [-aclpSsvXx] source_file target_fil
 """
 }
 
-func siginfo(_ sig : Int32) {
-  info.store(true, ordering: .relaxed)
-}

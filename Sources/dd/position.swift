@@ -37,16 +37,12 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
 
-extension dd {
-  func seek_offset(_ io : IO) -> Int {
+extension Copier {
+  func seek_offset(_ io : IO) -> Int64 {
     let n = io.offset
     let sz = io.dbsz
-    
-    //	_Static_assert(sizeof(io->offset) == sizeof(int64_t), "64-bit off_t");
-    
+
     /*
      * If the lseek offset will be negative, verify that this is a special
      * device file.  Some such files (e.g. /dev/kmem) permit "negative"
@@ -56,138 +52,139 @@ extension dd {
      */
     if !io.flags.contains(.ISCHR) && (n < 0 || n > Int.max / sz) {
       errx(1, "seek offsets cannot be larger than \(Int.max)")
-    }
-    else if io.flags.contains(.ISCHR) && n > UInt.max / UInt(sz) {
+    } else if io.flags.contains(.ISCHR) && n > 0 && UInt(n) > UInt.max / UInt(sz) {
       errx(1, "seek offsets cannot be larger than \(UInt.max)")
     }
-    
-    return  n * sz
+
+    return Int64(truncatingIfNeeded: UInt(bitPattern: n) &* UInt(sz))
   }
-  
+
   /*
    * Position input/output data streams before starting the copy.  Device type
    * dependent.  Seekable devices use lseek, and the rest position by reading.
    * Seeking past the end of file can cause null blocks to be written to the
    * output.
    */
-  func pos_in(_ ddc : inout DDContext) {
-    //	off_t cnt;
-    //	ssize_t nr;
-    //	size_t bcnt;
-    
+  func pos_in() {
     /* If known to be seekable, try to seek on it. */
-    if ddc.inx.flags.contains(.ISSEEK) {
-      errno = 0;
-      if (lseek(ddc.inx.fd.rawValue, Int64(seek_offset(ddc.inx)), SEEK_CUR) == -1 &&
-          errno != 0) {
-        err(1, ddc.inx.name)
+    if inx.flags.contains(.ISSEEK) {
+      do {
+        _ = try inx.fd.seek(offset: seek_offset(inx), from: .current)
+      } catch {
+        die(error, inx.displayName("stdin"))
       }
-      return;
+      return
     }
-    
+
     /* Don't try to read a really weird amount (like negative). */
-    if (ddc.inx.offset < 0) {
+    if inx.offset < 0 {
       errx(1, "iseek/skip: illegal offset")
     }
-    
+
     /*
      * Read the data.  If a pipe, read until satisfy the number of bytes
      * being skipped.  No differentiation for reading complete and partial
      * blocks for other devices.
      */
     var warned = false
-    var bcnt = ddc.inx.dbsz
-    var cnt = ddc.inx.offset
+    var bcnt = inx.dbsz
+    var cnt = inx.offset
     while cnt > 0 {
-      let nr = read(ddc.inx.fd.rawValue, &ddc.inx.db, bcnt)
+      var nr = 0
+      var failure : Errno? = nil
+      do {
+        nr = try inx.fd.readUpToCount(bcnt).count
+      } catch let e as Errno {
+        failure = e
+      } catch {
+        failure = .ioError
+      }
+
       if nr > 0 {
-        if ddc.inx.flags.contains(.ISPIPE) {
+        if inx.flags.contains(.ISPIPE) {
           bcnt -= nr
           if bcnt == 0 {
-            bcnt = ddc.inx.dbsz
+            bcnt = inx.dbsz
             cnt -= 1
           }
         } else {
           cnt -= 1
         }
-        if need_summary.load(ordering: .relaxed) {
-          summary(ddc.ddflags, ddc.st)
-        }
-        if need_progress.load(ordering: .relaxed) {
-          progress(ddc.st)
-        }
-        continue;
+        continue
       }
-      
-      if (nr == 0) {
-        if ddc.files_cnt > 1 {
-          ddc.files_cnt -= 1
+
+      if failure == nil {
+        if filesCount > 1 {
+          filesCount -= 1
           continue
         }
         errx(1, "skip reached end of input")
       }
-      
+
       /*
        * Input error -- either EOF with no more files, or I/O error.
        * If noerror not set die.  POSIX requires that the warning
        * message be followed by an I/O display.
        */
-      if ddc.ddflags.contains(.C_NOERROR) {
+      if flags.contains(.C_NOERROR) {
         if !warned {
-          warn(ddc.inx.name ?? "(stdin)")
+          warnc(failure?.rawValue ?? EIO, inx.displayName("stdin"))
           warned = true
-          summary(ddc.ddflags, ddc.st);
+          stats.summary()
         }
         continue
       }
-      err(1, ddc.inx.name ?? "(stdin)")
+      die(failure ?? .ioError, inx.displayName("stdin"))
     }
   }
-  
-  func pos_out(_ ddc : inout DDContext) {
+
+  func pos_out() {
     /*
      * If not a tape, try seeking on the file.  Seeking on a pipe is
      * going to fail, but don't protect the user -- they shouldn't
      * have specified the seek operand.
      */
-    if ddc.out.flags.containsAny(of: [.ISSEEK, .ISPIPE]) {
-      errno = 0;
-      if (lseek(ddc.out.fd.rawValue, Int64(seek_offset(ddc.out)), SEEK_CUR) == -1 &&
-          errno != 0) {
-        err(1, ddc.out.name)
+    if out.flags.containsAny(of: [.ISSEEK, .ISPIPE]) {
+      do {
+        _ = try out.fd.seek(offset: seek_offset(out), from: .current)
+      } catch {
+        // seeking a pipe fails, and that is the user's problem
+        if !out.flags.contains(.ISPIPE) {
+          die(error, out.displayName("stdout"))
+        }
       }
-      return;
+      return
     }
-    
+
     /* Don't try to read a really weird amount (like negative). */
-    if (ddc.out.offset < 0) {
+    if out.offset < 0 {
       errx(1, "oseek/seek: illegal offset")
     }
-    
+
     /* Read it. */
     var cnt = 0
-    while cnt < ddc.out.offset {
+    while cnt < out.offset {
       cnt += 1
-      check_terminate(ddc.ddflags, ddc.st)
-      let n = read(ddc.out.fd.rawValue, &ddc.out.db, ddc.out.dbsz)
-      if n > 0 {
-        continue
-      }
-      check_terminate(ddc.ddflags, ddc.st)
-      if (n == -1) {
-        err(1, ddc.out.name)
-      }
-      
-      while cnt < ddc.out.offset {
-        cnt += 1
-        check_terminate(ddc.ddflags, ddc.st);
-        let n = try? ddc.out.fd.write(ddc.out.db)  //  write(ddc.out.fd.rawValue, &ddc.out.buff, ddc.out.dbsz);
-        check_terminate(ddc.ddflags, ddc.st);
-        if (n == -1) {
-          err(1, ddc.out.name)
+      do {
+        let n = try out.fd.readUpToCount(out.dbsz).count
+        if n > 0 {
+          continue
         }
-        if (n != ddc.out.dbsz) {
-          errx(1, "\(ddc.out.name ?? "(stdout)"): write failure")
+      } catch {
+        die(error, out.displayName("stdout"))
+      }
+
+      /* If no read, then write zeros for the rest of the seek. */
+      let zeros = [UInt8](repeating: 0, count: out.dbsz)
+      while cnt < out.offset {
+        cnt += 1
+        do {
+          let n = try out.fd.writeSome(zeros[...])
+          if n != out.dbsz {
+            errx(1, "\(out.displayName("stdout")): write failure")
+          }
+        } catch {
+          die(error, out.displayName("stdout"))
         }
       }
       break

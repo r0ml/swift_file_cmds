@@ -33,117 +33,95 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
+import Darwin   // FIXME: clonefile, fcopyfile, mkfifo, mknod, fchown, fchflags, futimens, F_PREALLOCATE await CMigration wrappers
 
 func cp_pct(_ x : Int, _ y : Int) -> Int {
   return y == 0 ? 0 : 100 * x / y
 }
 
-  /*
-   * Memory strategy threshold, in pages: if physmem is larger then this, use a
-   * large buffer.
-   */
-  let PHYSPAGES_THRESHOLD = (32*1024)
+/// The `errno` value carried by an error thrown from a file operation.
+func errcode(_ e : any Error) -> Int32 {
+  if let e = e as? POSIXErrno { return e.code }
+  if let e = e as? Errno { return e.rawValue }
+  return EIO
+}
 
-  /* Maximum buffer size in bytes - do not allow it to grow larger than this. */
-  let BUFSIZE_MAX = (2*1024*1024)
+/// The size of the buffer used when a file is copied by reading and writing.
+let copyBufferSize = 1 << 20
 
-  /*
-   * Small (default) buffer size in bytes. It's inefficient for this to be
-   * smaller than MAXPHYS.
-   */
-  let BUFSIZE_SMALL = (MAXPHYS)
+/*
+ * Prompt used in -i case.
+ */
+let YESNO = "(y/n [n]) "
 
-  /*
-   * Prompt used in -i case.
-   */
-  let YESNO = "(y/n [n]) "
-
+/// A progress line padded the way `%3d` would pad the percentage.
+private func progress(_ from : String, _ to : String, _ done : Int, _ size : Int) -> String {
+  let pct = String(cp_pct(done, size))
+  return "\(from) -> \(to) \(String(repeating: " ", count: max(0, 3 - pct.count)))\(pct)%"
+}
 
 extension cp {
-  func copy_fallback(_ from_fd : FileDescriptor, _ to_fd : FileDescriptor) -> Int {
-/*    static char *buf = NULL;
-    static size_t bufsize;
-    ssize_t rcount, wresid, wcount = 0;
-    char *bufp;
-*/
+  /// Copies one chunk from `from_fd` to `to_fd`.
+  /// - Returns: the number of bytes copied, 0 at the end of the file, or -1 on an error (with its `errno` value).
+  func copy_fallback(_ from_fd : FileDescriptor, _ to_fd : FileDescriptor) -> (count : Int, error : Int32) {
     do {
-      let bufsize = min(BUFSIZE_MAX, Int(MAXPHYS) * 8)
-      var buf = try from_fd.readUpToCount(bufsize)
-      //    rcount = read(from_fd, buf, bufsize);
+      var buf = try from_fd.readUpToCount(copyBufferSize)
       let rcount = buf.count
-      if rcount == 0 { return 0 }
+      if rcount == 0 { return (0, 0) }
       while buf.count > 0 {
         let n = try to_fd.write(buf)
         buf = Array(buf.dropFirst(n))
       }
-      return rcount
+      return (rcount, 0)
     } catch {
-      return -1
+      return (-1, errcode(error))
     }
   }
 
 
   func copy_file(_ entp : FTSEntry, _ dnex : Bool, _ target : FilePath) -> Bool {
-//    struct stat to_stat;
-//    struct copyfile_context cpctx;
-//    copyfile_state_t cpfs;
-
-//    struct stat sb, *fs;
-//    ssize_t wcount;
-//    off_t wtotal;
-//    int ch, checkch, from_fd, rval, to_fd;
-
-//    char resp[] = {'\0', '\0'};
-//    mode_t mode = 0;
-//    int cpflags, ret, use_copy_file_range = 0;
 
     var rval = false
 
     let fs = entp.statp
-    // FIXME: MASSIVE KLUDGE
-    var from_fd : FileDescriptor = FileDescriptor(rawValue: -1)
     var dne = dnex
     let topp = target
+    var from_fd : FileDescriptor? = nil
+    defer { try? from_fd?.close() }
 
     if !options.lflag && !options.sflag {
-      let sb : Stat
       do {
-        from_fd = try FileDescriptor(forReading: entp.path)
-        let sbx = try from_fd.stat()
-        sb = sbx
+        let fd = try FileDescriptor.open(FilePath(entp.path), .readOnly)
+        from_fd = fd
+        let sb = try fd.stat()
+
+        /*
+         * Check that the file hasn't been replaced with one of a
+         * different type.  This can happen if we've been asked to
+         * copy something which is actively being modified and
+         * lost the race, or if we've been asked to copy something
+         * like /proc/X/fd/Y which stat(2) reports as S_IFREG but
+         * is actually something else once you open it.
+         *
+         * Additionally, guard against the possibility that a
+         * symbolic link which is dangling when FTS sees it (so
+         * fs->st_mode & S_IFMT is S_IFLNK) but is no longer
+         * dangling by the time we get to it (so open() succeeds)
+         * leads to something that turns out to be a symbolic link
+         * after we open it (so sb.st_mode & S_IFMT is also
+         * S_IFLNK, defeating the check).  This can't happen
+         * upstream because O_SYMLINK does not exist there so
+         * (fs->st_mode & S_IFMT) cannot be S_IFLNK.
+         */
+        if sb.type != fs.type || sb.type == .symbolicLink {
+          warnx("\(entp.path): File changed")
+          return true
+        }
       } catch {
-        warn(entp.path)
-        return true
-      }
-
-      /*
-       * Check that the file hasn't been replaced with one of a
-       * different type.  This can happen if we've been asked to
-       * copy something which is actively being modified and
-       * lost the race, or if we've been asked to copy something
-       * like /proc/X/fd/Y which stat(2) reports as S_IFREG but
-       * is actually something else once you open it.
-       */
-
-      /*
-       * Additionally, guard against the possibility that a
-       * symbolic link which is dangling when FTS sees it (so
-       * fs->st_mode & S_IFMT is S_IFLNK) but is no longer
-       * dangling by the time we get to it (so open() succeeds)
-       * leads to something that turns out to be a symbolic link
-       * after we open it (so sb.st_mode & S_IFMT is also
-       * S_IFLNK, defeating the check).  This can't happen
-       * upstream because O_SYMLINK does not exist there so
-       * (fs->st_mode & S_IFMT) cannot be S_IFLNK.
-       */
-      if sb.type != fs.type || sb.type == .symbolicLink {
-        warnx("\(entp.path): File changed")
+        warnc(errcode(error), entp.path)
         return true
       }
     }
-    defer { try? from_fd.close() }
 
     /*
      * If the file exists and we're interactive, verify with the user.
@@ -155,6 +133,14 @@ extension cp {
      */
     var stderr = FileDescriptor.standardError
 
+    /*
+     * A target that is a link to nothing does not exist as far as the copy is
+     * concerned: the file that the link names is created.
+     */
+    if !dne && (try? topp.stat(followTargetSymlink: true)) == nil {
+      dne = true
+    }
+
     if !dne {
       if options.nflag {
         if options.vflag {
@@ -164,19 +150,13 @@ extension cp {
       } else if options.iflag {
         print("overwrite \(topp)? \(YESNO)", terminator: "", to: &stderr)
 
-        /* Load user specified locale */
-//        setlocale(LC_MESSAGES, "");
-
-        var checkch = readLine()
-
         /* only care about the first character */
-        var resp : Array<UInt8> = [checkch!.first!.asciiValue!, 0]
-        if (rpmatch(&resp) != 1) {
+        let resp = (readLine() ?? "").first.map { String($0) } ?? ""
+        if rpmatch(resp) != .yes {
           print("not overwritten", to: &stderr)
           return true
         }
       }
-
 
       /*
        * POSIX requires us to try to overwrite the existing file
@@ -187,106 +167,117 @@ extension cp {
        */
       if (!unix2003 || options.cflag || (options.fflag && (options.lflag || options.sflag))) {
         /* remove existing destination file */
-        Darwin.unlink(topp.string)
+        try? topp.removeFile()
         dne = true
       }
     }
 
     if options.cflag {
-      let ret = clonefile(entp.path, topp.string, 0)
-      if ret == 0 {
+      if clonefile(entp.path, topp.string, 0) == 0 {
         return false
       }
-      if (errno != ENOTSUP) {
-        warn("\(topp): clonefile failed")
+      let e = errno
+      if e != ENOTSUP {
+        warnc(e, "\(topp): clonefile failed")
         return true
       }
     }
 
     if options.lflag {
-      if (Darwin.link(entp.path, topp.string) != 0) {
-        warn(topp.string)
+      do {
+        try topp.createHardLink(to: FilePath(entp.path))
+      } catch {
+        warnc(error.code, topp.string)
         return true
       }
       return false
     }
 
     if options.sflag {
-      if (Darwin.symlink(entp.path, topp.string) != 0) {
-        warn(topp.string)
+      do {
+        try topp.createSymbolicLink(to: FilePath(entp.path))
+      } catch {
+        warnc(error.code, topp.string)
         return true
       }
       return false
     }
 
-    var to_fd : FileDescriptor?
-    if (!dne) {
+    var to_fd : FileDescriptor? = nil
+    var openError : Int32 = 0
+    if !dne {
       /* overwrite existing destination file */
-      to_fd = try? FileDescriptor.open(topp, .writeOnly, options: [.truncate])
-      // open(to.p_path, O_WRONLY | O_TRUNC, 0);
+      do {
+        to_fd = try FileDescriptor.open(topp, .writeOnly, options: [.truncate])
+      } catch {
+        openError = errcode(error)
+      }
 
       /*
        * The file already exists, but we failed to open and
        * truncate it.  If -f was specified, try to remove it,
        * and if successful, set the dne flag so we go on to try
-       * to create it below.  We save and restore errno so that
-       * if unlink() fails, we'll later print the error from
-       * open() rather than the one from unlink().
+       * to create it below.  The error reported is the one from
+       * open(), not the one from unlink().
        */
       if to_fd == nil && options.fflag {
-        let saved_errno = errno
-        if (Darwin.unlink(topp.string) == 0) {
+        if (try? topp.removeFile()) != nil {
           dne = true
         }
-        errno = saved_errno
       }
     }
     if dne {
       /* create new destination file */
-      to_fd = try? FileDescriptor.open(topp, .writeOnly, options: [.create, .truncate],
-                                  permissions: fs.permissions.subtracting([.setUserID, .setGroupID]))
+      do {
+        to_fd = try FileDescriptor.open(topp, .writeOnly, options: [.create, .truncate],
+                                        permissions: fs.permissions.subtracting([.setUserID, .setGroupID]))
+      } catch {
+        openError = errcode(error)
+      }
     }
-    if (to_fd == nil) {
-      warn(topp.string)
+    guard let to_fd else {
+      warnc(openError, topp.string)
       return true
     }
 
     if fs.type == .regular {
-//      struct statfs sfs;
-
       /*
        * Pre-allocate blocks for the destination file if it
        * resides on Xsan.
        */
-      var sfs = statfs()
-
-      if fstatfs(to_fd!.rawValue, &sfs) == 0 {
-        let fstn = withUnsafePointer(to: sfs.f_fstypename) {
-          $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX)) {
-            String(cString: $0)
-          }
-        }
-        if fstn == "acfs" {
-          var fst = fstore_t.init(fst_flags: 0, fst_posmode: F_PEOFPOSMODE, fst_offset: 0, fst_length: off_t(fs.size), fst_bytesalloc: off_t(fs.size))
-          let _ = fcntl(to_fd!.rawValue, F_PREALLOCATE, &fst)
-        }
+      if let sfs = try? FileSystemMetadata(for: to_fd), sfs.fstypename == "acfs" {
+        var fst = fstore_t(fst_flags: 0, fst_posmode: F_PEOFPOSMODE, fst_offset: 0,
+                           fst_length: off_t(fs.size), fst_bytesalloc: off_t(fs.size))
+        _ = fcntl(to_fd.rawValue, F_PREALLOCATE, &fst)
       }
     }
 
-    var mode : FilePermissions
-    guard let to_stat = try? to_fd?.stat() else {
-      warn(topp.string)
+    let to_stat : Stat
+    do {
+      to_stat = try to_fd.stat()
+    } catch {
+      warnc(errcode(error), topp.string)
+      try? to_fd.close()
       return true
     }
-//    if (fstat(to_fd, &to_stat) == 0) {
-      mode = to_stat.permissions
-    if ( 0 != (mode.rawValue & (S_IRWXG|S_IRWXO)) &&
-          Darwin.fchmod(to_fd!.rawValue, mode.rawValue & ~(S_IRWXG|S_IRWXO)) != 0) {
-        if (errno != EPERM) { /* we have write access but do not own the file */
-          warn("\(topp): fchmod failed")
+
+    var mode = to_stat.permissions
+    if mode.rawValue & 0o077 != 0 {
+      do {
+        try to_fd.setPermissions(FilePermissions(rawValue: mode.rawValue & ~0o077))
+      } catch {
+        if error.code != EPERM { /* we have write access but do not own the file */
+          warnc(error.code, "\(topp): fchmod failed")
         }
         mode = []
       }
+    }
+
+    guard let from_fd else {
+      // not reachable: -l and -s have returned above
+      try? to_fd.close()
+      return true
+    }
 
     /*
      * If we weren't asked to create a hard or soft link, and both the
@@ -295,62 +286,42 @@ extension cp {
      */
     if fs.type == .regular && to_stat.type == .regular {
       /*
-       * The documentation doesn't say, but copyfile_state_t is
-       * a pointer to a struct, and copyfile_state_alloc() can
-       * fail and return NULL.  The two copyfile_state_set()
-       * calls below, on the other hand, merely assign values to
-       * fields within the struct, and cannot fail.
-       *
-       * Note that we cannot use COPYFILE_STATE_SRC_FILENAME and
-       * COPYFILE_STATE_DST_FILENAME to pass the filenames,
-       * because if those are not NULL, copyfile_state_free()
-       * will assume that the state was created by copyfile()
-       * and will close the file descriptors!
+       * FIXME: the SIGINFO progress report that the callback to fcopyfile(3)
+       * made possible is not implemented: registering the callback crashes
+       * inside fcopyfile().
        */
+      var cpflags = UInt32(COPYFILE_DATA)
+      if !options.Sflag {
+        cpflags |= UInt32(COPYFILE_DATA_SPARSE)
+      }
       if let cpfs = copyfile_state_alloc() {
-        // FIXME: registering a COPYFILE_STATE_STATUS_CB/_CTX here reliably
-        // crashes inside fcopyfile() the moment it invokes the callback --
-        // even a capture-free callback that touches nothing crashes before
-        // its body ever runs, which points at fcopyfile()/copyfile_state_set()
-        // writing/reading the wrong offset in the opaque copyfile_state_t
-        // rather than anything about the Swift callback value itself. Since
-        // the callback only exists to implement SIGINFO progress reporting
-        // and isn't required for the copy to work, leave it unregistered
-        // rather than risk a crash; fcopyfile() still does the actual copy.
-
-        var cpflags = UInt32(COPYFILE_DATA)
-        if !options.Sflag {
-          cpflags |= UInt32(COPYFILE_DATA_SPARSE)
-        }
-        let ret = Darwin.fcopyfile(from_fd.rawValue, to_fd!.rawValue, cpfs, cpflags)
-        copyfile_state_free(cpfs);
-        if (ret != 0) {
-          warn("\(topp): fcopyfile failed")
+        let ret = fcopyfile(from_fd.rawValue, to_fd.rawValue, cpfs, cpflags)
+        let e = errno
+        copyfile_state_free(cpfs)
+        if ret != 0 {
+          warnc(e, "\(topp): fcopyfile failed")
           rval = true
         }
       } else {
-        warn("\(topp): copyfile_state_alloc failed")
+        warnc(errno, "\(topp): copyfile_state_alloc failed")
         rval = true
       }
     } else {
       var wtotal = 0
       var wcount = 0
+      var copyError : Int32 = 0
       repeat {
-        wcount = Int(copy_fallback(from_fd, to_fd!))
-        wtotal += wcount
-        if info.load(ordering: .relaxed) {
-          info.store(false, ordering: .relaxed)
-          let k = "%3d".cFormat(cp_pct(wtotal, Int(fs.size)))
-          print("\(entp.path) -> \(topp) \(k)%", to: &stderr)
+        (wcount, copyError) = copy_fallback(from_fd, to_fd)
+        wtotal += max(wcount, 0)
+        if info.withLock({ let was = $0; $0 = false; return was }) {
+          print(progress(entp.path, topp.string, wtotal, Int(fs.size)), to: &stderr)
         }
-      } while (wcount > 0);
-      if (wcount < 0) {
-        warn(entp.path)
+      } while wcount > 0
+      if wcount < 0 {
+        warnc(copyError, entp.path)
         rval = true
       }
-
     }
-
 
     /*
      * Don't remove the target even after an error.  The target might
@@ -358,15 +329,17 @@ extension cp {
      * or its contents might be irreplaceable.  It would only be safe
      * to remove it if we created it and its length is 0.
      */
-
-    if (mode.rawValue != 0 && 0 != fchmod(to_fd!.rawValue, mode.rawValue)) {
-      warn("\(topp): fchmod failed")
+    if mode.rawValue != 0 {
+      do {
+        try to_fd.setPermissions(mode)
+      } catch {
+        warnc(error.code, "\(topp): fchmod failed")
+      }
     }
     /* do these before setfile in case copyfile changes mtime */
-    if !options.Xflag && fs.type == .regular  { /* skip devices, etc */
-      if (Darwin.fcopyfile(from_fd.rawValue, to_fd!.rawValue, nil,
-                    UInt32(COPYFILE_XATTR) ) < 0) {
-        warn("\(entp.path): could not copy extended attributes to \(topp)")
+    if !options.Xflag && fs.type == .regular { /* skip devices, etc */
+      if fcopyfile(from_fd.rawValue, to_fd.rawValue, nil, UInt32(COPYFILE_XATTR)) < 0 {
+        warnc(errno, "\(entp.path): could not copy extended attributes to \(topp)")
         rval = true
       }
     }
@@ -376,23 +349,22 @@ extension cp {
     }
 
     /* If this ACL denies writeattr then setfile will fail... */
-    if options.pflag && fcopyfile(from_fd.rawValue, to_fd!.rawValue, nil, UInt32(COPYFILE_ACL) ) < 0 {
-      warn("\(entp.path): could not copy ACL to \(topp)")
+    if options.pflag && fcopyfile(from_fd.rawValue, to_fd.rawValue, nil, UInt32(COPYFILE_ACL)) < 0 {
+      warnc(errno, "\(entp.path): could not copy ACL to \(topp)")
       rval = true
     }
 
-    guard let _ = try? to_fd?.close() else {
-      warn(topp.string)
+    do {
+      try to_fd.close()
+    } catch {
+      warnc(errcode(error), topp.string)
       rval = true
-      return rval
     }
 
     return rval
   }
 
   func copy_link(_ p : FTSEntry, _ exists : Bool, _ target : FilePath) -> Bool {
-//    ssize_t len;
-//    char llink[PATH_MAX];
 
     if exists && options.nflag {
       if options.vflag {
@@ -401,26 +373,31 @@ extension cp {
       return true
     }
 
-    var llink = Array(repeating: CChar(0), count: Int(PATH_MAX) )
-    let len = readlink(p.path, &llink, llink.count - 1)
-
-    if len == -1 {
-      warn("readlink: \(p.path)")
+    let llink : String
+    do {
+      llink = try readlink(p.path)
+    } catch {
+      warnc(error.code, "readlink: \(p.path)")
       return true
     }
-//    llink[len] = '\0';
-    if exists && unlink(target.string) != 0 {
-      warn("unlink: \(target)")
-      return true
+    if exists {
+      do {
+        try target.removeFile()
+      } catch {
+        warnc(error.code, "unlink: \(target)")
+        return true
+      }
     }
-    if symlink(llink, target.string) != 0 {
-      warn("symlink: \(llink)")
+    do {
+      try target.createSymbolicLink(to: FilePath(llink))
+    } catch {
+      warnc(error.code, "symlink: \(llink)")
       return true
     }
 
     if !options.Xflag {
-      if (copyfile(p.path, target.string, nil, UInt32(COPYFILE_XATTR | COPYFILE_NOFOLLOW) ) < 0) {
-        warn("\(p.path): could not copy extended attributes to \(target)")
+      if copyfile(p.path, target.string, nil, UInt32(COPYFILE_XATTR | COPYFILE_NOFOLLOW)) < 0 {
+        warnc(errno, "\(p.path): could not copy extended attributes to \(target)")
         return true
       }
     }
@@ -436,12 +413,16 @@ extension cp {
       }
       return true
     }
-    if exists && Darwin.unlink(target.string) != 0 {
-      warn("unlink: \(target)")
-      return true
+    if exists {
+      do {
+        try target.removeFile()
+      } catch {
+        warnc(error.code, "unlink: \(target)")
+        return true
+      }
     }
     if mkfifo(target.string, from_stat.permissions.rawValue) != 0 {
-      warn("mkfifo: \(target.string)")
+      warnc(errno, "mkfifo: \(target)")
       return true
     }
     return options.pflag ? setfile(from_stat, nil, target) : false
@@ -454,45 +435,46 @@ extension cp {
       }
       return true
     }
-    if exists && Darwin.unlink(target.string) != 0 {
-      warn("unlink: \(target)")
-      return true
+    if exists {
+      do {
+        try target.removeFile()
+      } catch {
+        warnc(error.code, "unlink: \(target)")
+        return true
+      }
     }
-    if mknod(target.string, from_stat.permissions.rawValue, Int32(from_stat.specialDeviceID.rawValue)) != 0 {
-      warn("mknod: \(target)")
+    // mknod needs the type of the node as well as its permissions
+    let type = mode_t(from_stat.type == .blockSpecial ? S_IFBLK : S_IFCHR)
+    if mknod(target.string, type | from_stat.permissions.rawValue, Int32(from_stat.specialDeviceID.rawValue)) != 0 {
+      warnc(errno, "mknod: \(target)")
       return true
     }
     return options.pflag ? setfile(from_stat, nil, target) : false
   }
 
   func setfile(_ fs : Stat, _ fd : FileDescriptor?, _ target : FilePath) -> Bool {
-//    static struct timespec tspec[2];
-//    struct stat ts;
-//    int gotstat, islink, fdval;
 
     var rval = false
-    let fdval = fd != nil
-    let islink = !fdval && fs.type == .symbolicLink
+    let islink = fd == nil && fs.type == .symbolicLink
+    let c = fd != nil ? "f" : (islink ? "l" : "")
 
     var fsmode = fs.permissions
 
+    // FIXME: FilePath.setTimes and FileDescriptor.setTimes pass the times to utimensat(2) in the wrong order
     var tspec : [timespec] = [fs.st_atim, fs.st_mtim]
-    if 0 != (fdval ? Darwin.futimens(fd!.rawValue, &tspec) :
-              utimensat(AT_FDCWD, target.string, &tspec, islink ? AT_SYMLINK_NOFOLLOW : 0)) {
-      warn("utimensat: \(target)")
+    let timesResult = fd != nil ? futimens(fd!.rawValue, &tspec) :
+      utimensat(AT_FDCWD, target.string, &tspec, islink ? AT_SYMLINK_NOFOLLOW : 0)
+    if timesResult != 0 {
+      warnc(errno, "utimensat: \(target)")
       rval = true
     }
 
-    var ts : Stat?
-    if fdval {
-      ts = try? fd?.stat()
+    let ts : Stat?
+    if let fd {
+      ts = try? fd.stat()
     } else {
       ts = try? target.stat(followTargetSymlink: !islink)
     }
-
-//    if (fdval ? fstat(fd, &ts) :
-//          (islink ? lstat(to.p_path, &ts) : stat(topp, &ts)))
-    let gotstat = ts != nil
 
     /*
      * Changing the ownership probably won't succeed, unless we're root
@@ -500,97 +482,64 @@ extension cp {
      * the mode; current BSD behavior is to remove all setuid bits on
      * chown.  If chown fails, lose setuid/setgid bits.
      */
-    if (!gotstat || fs.userID != ts!.userID || fs.groupID != ts!.groupID) {
-      if 0 != (fdval ? Darwin.fchown(fd!.rawValue, fs.userID.rawValue, fs.groupID.rawValue) :
-                (islink ? Darwin.lchown(target.string, fs.userID.rawValue, fs.groupID.rawValue) :
-                  Darwin.chown(target.string, fs.userID.rawValue, fs.groupID.rawValue))) {
-        if (errno != EPERM) {
-          let c = fdval ? "f" : (islink ? "l" : "")
-          warn("\(c)chown: \(target)")
+    if ts == nil || fs.userID != ts!.userID || fs.groupID != ts!.groupID {
+      var chownError : Int32 = 0
+      if let fd {
+        if fchown(fd.rawValue, fs.userID.rawValue, fs.groupID.rawValue) != 0 { chownError = errno }
+      } else {
+        do {
+          try target.setOwner(user: fs.userID, group: fs.groupID, followTargetSymlink: !islink)
+        } catch {
+          chownError = error.code
+        }
+      }
+      if chownError != 0 {
+        if chownError != EPERM {
+          warnc(chownError, "\(c)chown: \(target)")
           rval = true
         }
         fsmode.remove([.setUserID, .setGroupID])
       }
     }
 
-    if (!gotstat || fsmode != ts!.permissions) {
-      if 0 != (fdval ? Darwin.fchmod(fd!.rawValue, fsmode.rawValue) :
-                (islink ? Darwin.lchmod(target.string, fsmode.rawValue) :
-                  Darwin.chmod(target.string, fsmode.rawValue))) {
-        let c = fdval ? "f" : (islink ? "l" : "")
-        warn("\(c)chmod: \(target)")
+    if ts == nil || fsmode != ts!.permissions {
+      do {
+        if let fd {
+          try fd.setPermissions(fsmode)
+        } else {
+          try target.setPermissions(fsmode, followTargetSymlink: !islink)
+        }
+      } catch {
+        warnc(error.code, "\(c)chmod: \(target)")
         rval = true
       }
     }
 
-    if !options.Nflag && (!gotstat || fs.flags != ts!.flags) {
-      if 0 != (fdval ?
-               Darwin.fchflags(fd!.rawValue, fs.flags.rawValue) :
-                (islink ? Darwin.lchflags(target.string, fs.flags.rawValue) :
-                  Darwin.chflags(target.string, fs.flags.rawValue))) {
-        /*
-         * NFS doesn't support chflags; ignore errors unless
-         * there's reason to believe we're losing bits.  (Note,
-         * this still won't be right if the server supports
-         * flags and we were trying to *remove* flags on a file
-         * that we copied, i.e., that we didn't create.)
-         */
-
-        if ((errno != EPERM && errno != EOPNOTSUPP) || fs.flags.rawValue != 0) {
-
-          warn("chflags: \(target)")
-          rval = true
+    if !options.Nflag && (ts == nil || fs.flags != ts!.flags) {
+      var flagsError : Int32 = 0
+      if let fd {
+        if fchflags(fd.rawValue, fs.flags.rawValue) != 0 { flagsError = errno }
+      } else {
+        do {
+          try target.setFlags(fs.flags, followTargetSymlink: !islink)
+        } catch {
+          flagsError = error.code
         }
+      }
+      /*
+       * NFS doesn't support chflags; ignore errors unless
+       * there's reason to believe we're losing bits.  (Note,
+       * this still won't be right if the server supports
+       * flags and we were trying to *remove* flags on a file
+       * that we copied, i.e., that we didn't create.)
+       */
+      if flagsError != 0 && ((flagsError != EPERM && flagsError != EOPNOTSUPP) || fs.flags.rawValue != 0) {
+        warnc(flagsError, "chflags: \(target)")
+        rval = true
       }
     }
 
     return rval
   }
 
-}
-
-
-/*
- * Context for fcopyfile() callback.
- */
-struct copyfile_context {
-  var src : String
-  var dst : String
-  var size : Int
-  var error : Int32
-}
-
-
-typealias CopyfileCallback = @convention(c) (
-    Int32, Int32, copyfile_state_t, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutableRawPointer?
-) -> Int32
-
-/*
- * Status callback for fcopyfile(), called after each write operation or
- * if an error occurs.  We use it to implement SIGINFO.
- *
- * This must be a closure literal explicitly typed as `CopyfileCallback`
- * (a `@convention(c)` type), not a plain `func`. A plain `func` reference
- * passed through generic code (e.g. `UnsafeMutablePointer<T>.initialize(to:)`)
- * is not guaranteed to collapse to a bare C-ABI function pointer, and the
- * mismatch shows up only when the C library actually invokes the callback.
- */
-let copyfile_callback: CopyfileCallback = { what, stage, state, src, dst, ctx in
-  var cpctx = ctx!.assumingMemoryBound(to: copyfile_context.self).pointee
-  var wtotal = 0
-
-  if (stage == COPYFILE_ERR) {
-    cpctx.error = errno
-    return COPYFILE_QUIT
-  }
-  if (stage != COPYFILE_PROGRESS) {
-    errx(1, "unexpected copyfile callback")
-  }
-  if info.load(ordering: .relaxed) {
-    info.store(false, ordering: .relaxed)
-    copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &wtotal);
-    var stderr = FileDescriptor.standardError
-    print("\(cpctx.src) -> \(cpctx.dst) \("%3d".cFormat(cp_pct(wtotal, cpctx.size)))%")
-  }
-  return (COPYFILE_CONTINUE);
 }

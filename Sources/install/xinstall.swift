@@ -397,7 +397,7 @@ let BACKUP_SUFFIX = ".old"
     }
 
     var to_name = FilePath(options.args.last!)
-    var to_sb = try? to_name.stat()
+    var to_sb = try? to_name.stat(followTargetSymlink: true)
     if to_sb != nil, to_sb!.type == .directory {
       if options.dolink.contains(.SYMBOLIC) {
         to_sb = try? to_name.stat(followTargetSymlink: false)
@@ -432,7 +432,7 @@ let BACKUP_SUFFIX = ".old"
 
     if to_sb != nil && options.dolink.isEmpty {
       let argv = FilePath(options.args[0])
-      guard let from_sb = try? argv.stat() else {
+      guard let from_sb = try? argv.stat(followTargetSymlink: true) else {
         err(Int(EX_OSERR), argv.string)
       }
       if to_sb!.type != .regular {

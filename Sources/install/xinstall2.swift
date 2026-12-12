@@ -172,7 +172,7 @@ extension xinstall {
           err(Int(EX_OSERR), "link \(from_name) -> \(to_name)")
         }
       } else {
-        guard let to_sb = try? to_name.stat() else {
+        guard let to_sb = try? to_name.stat(followTargetSymlink: true) else {
           err(Int(EX_OSERR), "\(to_name): stat")
         }
 
@@ -417,7 +417,7 @@ extension xinstall {
     /* If try to install NULL file to a directory, fails. */
     if flags.contains(.DIRECTORY) || from_name != FilePath(CMigration._PATH_DEVNULL) {
       if options.dolink.isEmpty {
-        guard let fsb = try? from_name.stat() else {
+        guard let fsb = try? from_name.stat(followTargetSymlink: true) else {
           err(Int(EX_OSERR), from_name.string)
         }
         from_sb = fsb

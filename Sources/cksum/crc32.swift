@@ -15,7 +15,6 @@
  */
 
 import CMigration
-import Darwin
 
 func CRC(_ crc : UInt32, _ ch : UInt8) -> UInt32	{
   return (crc >> 8) ^ crctab[Int((crc ^ UInt32(ch)) & 0xff)]
@@ -93,27 +92,22 @@ fileprivate let crctab : Array<UInt32> = [
 	0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d,
 ]
 
-func crc32(_ fd : Int32, _ crc32_totalin : UInt32) -> (UInt32, Int, UInt32)? {
+func crc32(_ fd : FileDescriptor, _ crc32_totalin : UInt32) throws -> (UInt32, Int, UInt32) {
   var lcrc : UInt32 = ~0
-//    int nr ;
-//    off_t len ;
-//    char buf[BUFSIZ], *p ;
 
-    var len = 0
+  var len = 0
   var crc32_total = ~crc32_totalin
 
-  let bufsiz = Int(BUFSIZ)
-  var buf = Array<UInt8>(repeating: 0, count: bufsiz)
+  let bufsiz = 16 * 1024
   while true {
-    let nr = read(fd, &buf, bufsiz)
-    if nr < 0 { return nil }
-    if nr == 0 { break }
-    len += nr
-    for x in 0..<nr {
-      lcrc = CRC(lcrc, buf[x])
-      crc32_total = CRC(crc32_total, buf[x])
+    let chunk = try fd.readUpToCount(bufsiz)
+    if chunk.isEmpty { break }
+    len += chunk.count
+    for b in chunk {
+      lcrc = CRC(lcrc, b)
+      crc32_total = CRC(crc32_total, b)
     }
   }
-    crc32_total = ~crc32_total
+  crc32_total = ~crc32_total
   return (~lcrc, len, crc32_total)
 }

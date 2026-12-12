@@ -298,7 +298,7 @@ func install_dir(_ pathx : FilePath) {
   again:
     while true {
       do {
-        let sb = try path.stat()
+        let sb = try path.stat(followTargetSymlink: true)
         if sb.type == .directory {
           errx(Int(EX_OSERR), "\(path) exists but is not a directory")
         }

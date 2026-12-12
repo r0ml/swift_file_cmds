@@ -106,7 +106,7 @@ let EXEC_FAILED : Int32 = 127
      * If the stat on the target fails or the target isn't a directory,
      * try the move.  More than 2 arguments is an error in this case.
      */
-    let sb = try? FilePath(options.args.last!).stat()
+    let sb = try? FilePath(options.args.last!).stat(followTargetSymlink: true)
     if sb == nil || sb!.type != .directory {
 //    if (stat(argv[argc - 1], &sb) || !S_ISDIR(sb.st_mode)) {
       if options.args.count > 2 {
@@ -184,8 +184,8 @@ let EXEC_FAILED : Int32 = 127
            * same file, and produce an error * (like on Sun) that
            * conformance test 66 in mv.ex expects.
            */
-          if let fsb = try? FilePath(argv).stat(),
-             let tsb = try? FilePath(newp).stat(),
+          if let fsb = try? FilePath(argv).stat(followTargetSymlink: true),
+             let tsb = try? FilePath(newp).stat(followTargetSymlink: true),
              fsb.inode == tsb.inode && fsb.deviceID == tsb.deviceID && fsb.generationNumber == tsb.generationNumber {
             var stderr = FileDescriptor.standardError
             print("mv: \(argv) and \(newp) are identical", to: &stderr)
@@ -238,7 +238,7 @@ let EXEC_FAILED : Int32 = 127
         print("overwrite \(to)? \(YESNO)", terminator: "", to: &stderr)
         ask = 1
       } else if 0 != Darwin.access(to.string, W_OK),
-                let sb = try? to.stat(),
+                let sb = try? to.stat(followTargetSymlink: true),
                 0 != Darwin.isatty(STDIN_FILENO) {
         let modep = strmode(sb.type, sb.permissions)
         let u = Darwin.user_from_uid(sb.userID.rawValue, 0)!

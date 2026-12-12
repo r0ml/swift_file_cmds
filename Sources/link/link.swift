@@ -127,7 +127,7 @@ import Darwin
       p.removeLastComponent()
       pathbuf = p.string
     }
-    guard let sb1 = try? FilePath(pathbuf).stat() else {
+    guard let sb1 = try? FilePath(pathbuf).stat(followTargetSymlink: true) else {
       return false
     }
     if file2.string == path2.string { pathbuf = "." }
@@ -137,7 +137,7 @@ import Darwin
       pathbuf = p.string
     }
 
-    guard let sb2 = try? FilePath(pathbuf).stat() else {
+    guard let sb2 = try? FilePath(pathbuf).stat(followTargetSymlink: true) else {
       return false
     }
     return sb1.deviceID == sb2.deviceID && sb1.inode == sb2.inode
@@ -192,7 +192,7 @@ import Darwin
     if options.sflag && options.wflag {
       if source.string.first == "/" {
         /* Absolute link source. */
-        let fm = try? source.stat()
+        let fm = try? source.stat(followTargetSymlink: true)
         if fm == nil {
           warn("warning: \(source) inaccessible")
         }
@@ -204,7 +204,7 @@ import Darwin
          */
 
         let wbuf = target.removingLastComponent().appending(source.string)
-        let fm = try? wbuf.stat()
+        let fm = try? wbuf.stat(followTargetSymlink: true)
         if let fm {
         } else {
             warn("warning: \(source)")

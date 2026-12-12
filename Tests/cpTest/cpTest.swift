@@ -42,7 +42,7 @@ struct cpTest : ShellTest {
     let baz = try tmpfile("baz")
     defer { rm(bar, baz) }
     try await run(args: bar, baz)
-    let k = try baz.stat()
+    let k = try baz.stat(followTargetSymlink: true)
     #expect(k.size == 4)
   }
 }

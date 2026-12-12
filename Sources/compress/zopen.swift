@@ -37,7 +37,6 @@
  */
 
 import CMigration
-import Darwin
 
 /*-
  * fcompress.c - File compression ala IEEE Computer, June 1984.
@@ -98,7 +97,11 @@ class ZStream {
   }
 
   //  struct s_zstate {
-  var fp : FileDescriptor!	/* File stream for I/O */
+  var fp : FileDescriptor	/* File stream for I/O */
+  /// Whether closing the stream closes `fp` (not for standard input and output).
+  var closing : Bool
+  /// The reason the last write failed.
+  var lastError : POSIXErrno? = nil
   var mode : FileDescriptor.AccessMode			/* r or w */
   var state : ZSState			/* State of computation */
   var n_bits : UInt	= 9	/* Number of bits/code. */
@@ -121,7 +124,7 @@ class ZStream {
   var in_count : UInt	= 0	/* Length of input. */
   var bytes_out : UInt = 0	/* Length of compressed output. */
   var out_count : UInt = 0 	/* # of codes output (for debugging). */
-  var buf : [UInt8] = [] // char_type zs_buf[BITS];
+  var buf : [UInt8] = Array(repeating: 0, count: 16) // char_type zs_buf[BITS];
 
   // writing parameters
   var fcode : Int = 0
@@ -251,12 +254,12 @@ class ZStream {
 
       maxmaxcode = 1 << maxbits
 
-      guard let _ = try? fp.write(magic_header) else {
+      guard put(magic_header) else {
         return -1
       }
       // FIXME: what is this?
       let tmp = UInt8(maxbits | (block_compress ? BLOCK_MASK : 0))
-      guard let _ = try? fp.write([tmp]) else {
+      guard put([tmp]) else {
         return -1
       }
 
@@ -342,19 +345,36 @@ class ZStream {
     return wbp.count
   }
 
+  /// Writes bytes to the file; on failure the reason is kept in ``lastError``.
+  func put(_ bytes : [UInt8]) -> Bool {
+    do {
+      try fp.write(bytes)
+      return true
+    } catch {
+      lastError = POSIXErrno((error as? Errno) ?? .ioError)
+      return false
+    }
+  }
+
+  func closeFile() {
+    if closing {
+      try? fp.close()
+    }
+  }
+
   func zclose() -> Int {
-    if mode == .writeOnly {		/* Put out the final code. */
+    if mode == .writeOnly && state == .S_MIDDLE {		/* Put out the final code. */
       if (output(ent) == -1) {
-        try? fp.close()
+        closeFile()
         return -1
       }
       out_count += 1
       if (output(-1) == -1) {
-        try? fp.close()
+        closeFile()
         return -1
       }
     }
-    try? fp.close()
+    closeFile()
     return 0
   }
 
@@ -392,27 +412,27 @@ class ZStream {
        */
       let a = buf[Int(bp)] & rmask[Int(r_off)]
       let b = ocode << r_off
-      buf[Int(bp)] = a | (UInt8(b) & lmask[Int(r_off)])
+      buf[Int(bp)] = a | (UInt8(truncatingIfNeeded: b) & lmask[Int(r_off)])
       bp += 1
       bits -= (8 - r_off)
       ocode >>= 8 - r_off
       /* Get any 8 bit parts in the middle (<=1 for up to 16 bits). */
       if (bits >= 8) {
-        buf[Int(bp)] = UInt8(code)
+        buf[Int(bp)] = UInt8(truncatingIfNeeded: ocode)
         bp += 1
         ocode >>= 8
         bits -= 8
       }
       /* Last bits. */
       if 0 != bits {
-        buf[Int(bp)] = UInt8(ocode)
+        buf[Int(bp)] = UInt8(truncatingIfNeeded: ocode)
       }
       offset += n_bits
       if offset == (n_bits << 3) {
         bp = 0
         bits = n_bits
         bytes_out += bits
-        guard let _ = try? fp.write(Array(buf.prefix(Int(bits)))) else {
+        guard put(Array(buf.prefix(Int(bits)))) else {
           return -1
         }
         bp += bits
@@ -429,7 +449,7 @@ class ZStream {
          * discover the size increase until after it has read it.
          */
         if offset > 0 {
-          guard let _ = try? fp.write(Array(buf.prefix(Int(n_bits)))) else {
+          guard put(Array(buf.prefix(Int(n_bits)))) else {
             return -1
           }
           bytes_out += n_bits
@@ -454,7 +474,7 @@ class ZStream {
       /* At EOF, write the rest of the buffer. */
       if offset > 0 {
         offset = (offset + 7) / 8
-        guard let _ = try? fp.write(Array(buf.prefix(Int(offset)))) else {
+        guard put(Array(buf.prefix(Int(offset)))) else {
           return -1
         }
         bytes_out += offset;
@@ -524,8 +544,7 @@ class ZStream {
       if (code >= free_ent) {
         if (code > free_ent || oldcode == -1) {
           /* Bad stream. */
-          errno = EINVAL;
-          return nil
+          throw POSIXErrno(Errno.invalidArgument)
         }
         stackp.append( UInt8(finchar) )
         code = oldcode;
@@ -557,8 +576,7 @@ class ZStream {
     /* Check the magic number */
     guard let header = try? fp.readUpToCount(3),
           Array(header.prefix(2)) == magic_header else {
-      errno = EFTYPE;
-      return nil
+      throw POSIXErrno(EFTYPE)
     }
     maxbits = UInt(header[2])  /* Set -b from file. */
     block_compress = 0 != (maxbits & BLOCK_MASK)
@@ -713,20 +731,26 @@ class ZStream {
     for i in 0..<htab.count { htab[i] = -1 }
   }
 
-  init?(_ fname : FilePath, _ xmode : String, _ bits : UInt? = nil) {
+  /// Creates a compress stream over an already open file.
+  ///
+  /// - Parameters:
+  ///   - fd: the file to read compressed data from, or to write compressed data to.
+  ///   - xmode: "r" to decompress, "w" to compress.
+  ///   - bits: the maximum number of bits per code (defaults to 16).
+  ///   - closing: whether ``zclose()`` closes `fd` (not wanted for the standard streams).
+  /// - Throws: `EINVAL` for an unsupported mode or bit count.
+  init(_ fd : FileDescriptor, _ xmode : String, _ bits : UInt? = nil, closing : Bool = true) throws(POSIXErrno) {
 
     switch xmode {
       case "r": mode = .readOnly
       case "w": mode = .writeOnly
       default:
-        errno = EINVAL
-        return nil
+        throw POSIXErrno(Errno.invalidArgument)
     }
 
     maxbits = bits ?? BITS	/* User settable max # bits/code. */
     if maxbits > BITS {
-      errno = EINVAL
-      return nil
+      throw POSIXErrno(Errno.invalidArgument)
     }
 
     maxmaxcode = 1 << maxbits	/* Should NEVER generate this code. */
@@ -743,23 +767,7 @@ class ZStream {
     size = 0
     htab = Array(repeating: Int(0), count: HSIZE)
     codetab = Array(repeating: UInt16(0), count: HSIZE)
-
-    /*
-     * Layering compress on top of stdio in order to provide buffering,
-     * and ensure that reads and write work with the data specified.
-     */
-    guard let fp = try? FileDescriptor.open(fname, mode) else {
-      return nil
-    }
-    self.fp = fp
-/*    switch (*mode) {
-      case "r":
-        zmode = "r"
-        return funopen(zs, zread, NULL, NULL, zclose)
-      case "w":
-        zmode = "w";
-        return funopen(zs, NULL, zwrite, NULL, zclose)
-    }
- */
+    self.fp = fd
+    self.closing = closing
   }
 }

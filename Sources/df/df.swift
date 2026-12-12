@@ -37,8 +37,8 @@
  * SUCH DAMAGE.
  */
 
+
 import CMigration
-import Darwin
 
 // FIXME: for iOS -- unable to resolve libxo
 import libxo
@@ -47,30 +47,19 @@ let unix2003 = true
 
 @main struct df : ShellCommand {
 
-
-  // #ifdef __APPLE__
-  let MNT_IGNORE = 0
-  // #endif /* defined(__APPLE__) */
-
   let UNITS_SI = 1
   let UNITS_2 = 2
 
   /* Maximum widths of various fields. */
   struct maxwidths {
-    var	mntfrom = 0
+    var mntfrom = 0
     var fstype = 0
     var total = 0
     var used = 0
     var avail = 0
     var iused = 0
     var ifree = 0
-  };
-
-  /*
-   func imax(int a, int b) -> Int {
-   return (a > b ? a : b);
-   }
-   */
+  }
 
   struct CommandOptions {
     var aflag = false
@@ -88,31 +77,28 @@ let unix2003 = true
     var vfslist_l : [String]?
     var vfslist_t : [String]?
     var args = [String]()
+
+    /// The block size the options ask for (what `BLOCKSIZE` would otherwise say).
+    var blockSizeSpec : String? = nil
+    /// The size of the blocks the numbers are in, and the heading of that column.
+    var blocksize : UInt = 512
+    var head = "512-blocks"
   }
 
   var options : CommandOptions!
-
-  // static int	  thousands;
-  // static int	  skipvfs_l, skipvfs_t;
-  // static const char **vfslist_l, **vfslist_t;
 
   var long_options : [LongOption] = [
     .init("si", .no_argument),
   ]
 
-  func parseOptions() throws(CmdErr) -> CommandOptions {
-    /*	struct stat stbuf;
-     struct statfs statfsbuf, totalbuf;
-     struct maxwidths maxwidths;
-     struct statfs *mntbuf;
-     char *mntpt;
-     int i, mntsize;
-     int ch, rv;
-     int kludge_tflag = 0;
-     const char *options = "+abcgHhIiklmnPt:T:Y,";
-     unix2003_compat = COMPAT_MODE("bin/df", "unix2003");
-     */
+  var usage : String {
+    """
+usage: df [--libxo] [-b | -g | -H | -h | -k | -m | -P] [-acIi\(unix2003 ? "" : "t")lnY] [-,] [-T type]\(unix2003 ? " [-t type]" : "")
+          [file | filesystem ...]
+"""
+  }
 
+  func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
 
     var gopts = "+abcgHhIiklmnPt:T:Y,"
@@ -124,22 +110,23 @@ let unix2003 = true
       gopts = "+abcgHhIiklmnPtT:Y,"
       options.iflag = true
     }
-    let go = BSDGetopt_long(gopts, long_options)
 
+    // libxo takes the arguments that are its own (--libxo=...)
+    guard let arguments = xo_parse_args(CommandLine.arguments) else {
+      exit(1)
+    }
+    let go = BSDGetopt_long(gopts, long_options, arguments)
 
-    /*	memset(&maxwidths, 0, sizeof(maxwidths));
-     memset(&totalbuf, 0, sizeof(totalbuf));
-     totalbuf.f_bsize = DEV_BSIZE;
-     strlcpy(totalbuf.f_mntfromname, "total", MNAMELEN);
-     */
+    // an illegal option is a usage error (EX_USAGE)
+    func nextOption() throws(CmdErr) -> (String, String)? {
+      do {
+        return try go.getopt_long()
+      } catch {
+        throw CmdErr(64, error.message)
+      }
+    }
 
-    /*
-     argc = xo_parse_args(argc, argv);
-     if (argc < 0)
-     exit(1);
-     */
-
-    while let (k,v) = try go.getopt_long() {
+    while let (k, v) = try nextOption() {
       switch k {
         case "a":
           options.aflag = true
@@ -156,12 +143,12 @@ let unix2003 = true
           if options.kflag != 0 {
             break
           }
-          setenv("BLOCKSIZE", "512", 1);
+          options.blockSizeSpec = "512"
           options.hflag = 0
         case "c":
           options.cflag = true
         case "g":
-          setenv("BLOCKSIZE", "1g", 1);
+          options.blockSizeSpec = "1g"
           options.hflag = 0
         case "H", "si":
           options.hflag = UNITS_SI
@@ -172,8 +159,8 @@ let unix2003 = true
         case "i":
           options.iflag = true
         case "k":
-          options.kflag += 1;
-          setenv("BLOCKSIZE", "1024", 1);
+          options.kflag += 1
+          options.blockSizeSpec = "1024"
           options.hflag = 0
         case "l":
           /* Ignore duplicate -l */
@@ -183,7 +170,7 @@ let unix2003 = true
           (options.skipvfs_l, options.vfslist_l) = makevfslist(makenetvfslist())
           options.lflag = true
         case "m":
-          setenv("BLOCKSIZE", "1m", 1);
+          options.blockSizeSpec = "1m"
           options.hflag = 0
         case "n":
           options.nflag = true
@@ -193,19 +180,16 @@ let unix2003 = true
             options.kludge_tflag = true
           }
         case "T":
-          if let _ = options.vfslist_t {
-            xo_errx(1, "only one -\(k) option may be specified");
+          if options.vfslist_t != nil {
+            xo_errx(1, "only one -\(k) option may be specified")
           }
           (options.skipvfs_t, options.vfslist_t) = makevfslist(v)
-          break;
         case "Y":
           options.Tflag = true
         case ",":
           options.thousands = true
-        case "?":
-          fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(64)
       }
     }
     options.args = go.remaining
@@ -215,64 +199,67 @@ let unix2003 = true
      This makes the Lexmark printer installer happy (PR-3918471) */
     if options.vfslist_t == nil && options.kludge_tflag && !options.args.isEmpty {
       do {
-        let _ = try FilePath(options.args.first!).stat()
-      } catch(let e) {
-        if e.rawValue == ENOENT {
+        _ = try FilePath(options.args[0]).stat(followTargetSymlink: true)
+      } catch {
+        if error == .noSuchFileOrDirectory {
           (options.skipvfs_t, options.vfslist_t) = makevfslist(options.args.removeFirst())
         }
       }
     }
+
+    (options.head, options.blocksize) = getbsize(options.blockSizeSpec ?? Environment["BLOCKSIZE"])
     return options
   }
 
   func runCommand() async throws(CmdErr) {
-    var rv = EXIT_SUCCESS
+    var rv = 0
     var mntbuf : [FileSystemMetadata]
     if options.args.isEmpty {
       /* everything (modulo -t) */
-      mntbuf = getmntinfo()
-      mntbuf = regetmntinfo(mntbuf)
+      mntbuf = regetmntinfo(mountedFileSystems(wait: false))
     } else {
       /* just the filesystems specified on the command line */
       mntbuf = []
       /* continued in for loop below */
     }
 
-    xo_open_container("storage-system-information");
-    xo_open_list("filesystem");
+    xo_open_container("storage-system-information")
+    xo_open_list("filesystem")
 
     /* iterate through specified filesystems */
     for argv in options.args {
-      let stbuf = try? FilePath(argv).stat()
-      if stbuf == nil {
-        let mntpt = getmntpt(argv)
-        guard let mntpt else {
-          xo_warn(argv)
-          rv = EXIT_FAILURE
-          continue;
+      var mntpt : String
+      do {
+        let stbuf = try FilePath(argv).stat(followTargetSymlink: true)
+        if stbuf.type == .characterSpecial || stbuf.type == .blockSpecial {
+          guard let m = getmntpt(argv) else {
+            xo_warnx("\(argv): not mounted")
+            rv = 1
+            continue
+          }
+          mntpt = m
+        } else {
+          mntpt = argv
         }
-      }
-
-
-      var mntpt : String?
-      if stbuf?.type == .characterSpecial || stbuf?.type == .blockSpecial {
-        mntpt = getmntpt(argv)
-        if (mntpt == nil) {
-          xo_warnx("\(argv): not mounted")
-          rv = EXIT_FAILURE
+      } catch {
+        guard let m = getmntpt(argv) else {
+          xo_warnc(error.rawValue, argv)
+          rv = 1
           continue
         }
-      } else {
-        mntpt = argv
+        mntpt = m
       }
 
       /*
        * Statfs does not take a `wait' flag, so we cannot
        * implement nflag here.
        */
-      guard var statfsbuf = try? FileSystemMetadata(for: mntpt!) else {
-        xo_warn(mntpt!)
-        rv = EXIT_FAILURE
+      let statfsbuf : FileSystemMetadata
+      do {
+        statfsbuf = try FileSystemMetadata(for: mntpt)
+      } catch {
+        xo_warnc(error.code, mntpt)
+        rv = 1
         continue
       }
 
@@ -283,12 +270,9 @@ let unix2003 = true
        * we've been given (-l, -t, etc.).
        */
       if checkvfsselected(statfsbuf.fstypename) {
-        rv = EXIT_FAILURE
+        rv = 1
         continue
       }
-
-      /* the user asked for it, so ignore the ignore flag */
-      statfsbuf.flags.remove(.IGNORE_OWNERSHIP) //  &= ~MNT_IGNORE;
 
       /* add to list */
       mntbuf.append(statfsbuf)
@@ -297,57 +281,40 @@ let unix2003 = true
     var maxwidths = maxwidths()
     var totalbuf = FileSystemMetadata()
     totalbuf.bsize = 512
+    totalbuf.mntfromname = "total"
 
-//    memset(&maxwidths, 0, sizeof(maxwidths));
+    // On this system MNT_IGNORE is 0: no file system is left out unless -a is given, so -a changes nothing.
     for mbi in mntbuf {
-      if options.aflag || !mbi.flags.contains(.IGNORE_OWNERSHIP) {
-        update_maxwidths(&maxwidths, mbi)
-        if options.cflag {
-          addstat(&totalbuf, mbi)
-        }
+      update_maxwidths(&maxwidths, mbi)
+      if options.cflag {
+        addstat(&totalbuf, mbi)
       }
     }
 
     var timesthrough = 0
 
     for mbi in mntbuf {
-      if options.aflag || !mbi.flags.contains(.IGNORE_OWNERSHIP) {
-
-        // FIXME: do I need this?
- /*
-  if mbi.bsize == 0 {
-          xo_warnx ("File system \(sfsp.mntonname) does not have a block size, assuming 512.")
-          mbi.bsize = 512
-        }
-*/
-        timesthrough += 1
-        prtstat(mbi, &maxwidths, timesthrough == 1)
-      }
+      timesthrough += 1
+      prtstat(mbi, &maxwidths, timesthrough == 1)
     }
 
-    xo_close_list("filesystem");
+    xo_close_list("filesystem")
 
     if options.cflag {
       timesthrough += 1
-      prtstat(totalbuf, &maxwidths, timesthrough == 1);
+      prtstat(totalbuf, &maxwidths, timesthrough == 1)
     }
 
-    xo_close_container("storage-system-information");
-    if (xo_finish() < 0) {
-      xo_err(EXIT_FAILURE, "stdout")
+    xo_close_container("storage-system-information")
+    if xo_finish() < 0 {
+      xo_err(1, "stdout")
     }
-    exit(rv);
+    exit(rv)
   }
 
+  /// The mount point of the file system that the device `name` holds.
   func getmntpt(_ name : String) -> String? {
-
-    let mntbuf = getmntinfo()
-    for mbi in mntbuf {
-      if mbi.mntfromname == name {
-        return mbi.mntonname
-      }
-    }
-    return nil
+    mountedFileSystems(wait: false).first { $0.mntfromname == name }?.mntonname
   }
 
   func makevfslist(_ fslist : String?) -> (Bool, [String]) {
@@ -390,7 +357,7 @@ let unix2003 = true
       }
     } else {
       /* no -t option then -l decides */
-      result = checkvfsname(fstypename, options.vfslist_l, options.skipvfs_l);
+      result = checkvfsname(fstypename, options.vfslist_l, options.skipvfs_l)
     }
     return result
   }
@@ -398,29 +365,16 @@ let unix2003 = true
   /*
    * Make a pass over the file system info in ``mntbuf'' filtering out
    * file system types not in vfslist_{l,t} and possibly re-stating to get
-   * current (not cached) info.  Returns the new count of valid statfs bufs.
+   * current (not cached) info.
    */
   func regetmntinfo(_ mntbufp : [FileSystemMetadata]) -> [FileSystemMetadata] {
-//    int error, i, j;
-//    struct statfs *mntbuf;
-
     if options.vfslist_l == nil && options.vfslist_t == nil {
-      if options.nflag {
-        return mntbufp
-      } else {
-        var mntbufpx : UnsafeMutablePointer<statfs>? = .allocate(capacity: 1)
-        let _ = Int(getmntinfo_r_np(&mntbufpx, MNT_WAIT))
-        let r = [FileSystemMetadata(from: mntbufpx![0])]
-        defer { mntbufpx!.deallocate() }
-        return r
-      }
+      return options.nflag ? mntbufp : mountedFileSystems(wait: true)
     }
 
     var res = [FileSystemMetadata]()
-//    var inj = false
     for mbi in mntbufp {
       if checkvfsselected(mbi.fstypename) {
-//        inj = true
         continue
       }
       /*
@@ -429,71 +383,44 @@ let unix2003 = true
        * pathname, if this happens, we will fall back on
        * "stale" filesystem statistics.
        */
-
       if options.nflag {
         res.append(mbi)
+      } else if let current = try? FileSystemMetadata(for: mbi.mntonname) {
+        res.append(current)
       } else {
-        if let mbx = try? FileSystemMetadata(for: mbi.mntonname) {
-          res.append(mbx)
-        }
+        xo_warnx("\(mbi.mntonname) stats possibly stale")
+        res.append(mbi)
       }
-      // FIXME: this doesn't seem to match the documentation --
-/*      if options.nflag || mbx == nil {
-        if inj {
-          if mbx == nil {
-            xo_warnx("\(mbi.mntonname) stats possibly stale")
-          }
-          res.append(mbi)
-        }
- */
     }
     return res
   }
 
   func prthuman(_ sfsp : FileSystemMetadata, _ used : Int) {
-    let buf = prthumanval(Int(sfsp.blocks) * Int(sfsp.bsize))
-    xo_emit("  {:blocks/\(buf.leftPad(toLength: 6))}")
-    let buf2 = prthumanval(Int(used) * Int(sfsp.bsize))
-    xo_emit("  {:used/\(buf2.leftPad(toLength: 6))}")
-    let buf3 = prthumanval(Int(sfsp.bavail) * Int(sfsp.bsize))
-    xo_emit("  {:available/\(buf3.leftPad(toLength: 6))}")
+    prthumanval("  {:blocks/%6s}", Int(sfsp.blocks) * Int(sfsp.bsize))
+    prthumanval("  {:used/%6s}", used * Int(sfsp.bsize))
+    prthumanval("  {:available/%6s}", Int(sfsp.bavail) * Int(sfsp.bsize))
   }
 
-  func prthumanval(_ bytes : Int) -> String {
-    /*#ifndef __APPLE__
-     char buf[6];
-     #else
-     */
-    // #endif
-
+  func prthumanval(_ fmt : String, _ bytes : Int) {
     var flags : HumanizeFlags = [.b, .nospace, .decimal]
-    if (options.hflag == UNITS_SI) {
+    if options.hflag == UNITS_SI {
       flags.insert(.divisor_1000)
     }
 
-    /*
-     #ifndef __APPLE__
-     humanize_number(buf, sizeof(buf) - (bytes < 0 ? 0 : 1),
-     bytes, "", HN_AUTOSCALE, flags);
-     #else
-     */
-    let buf = humanize_number(7 - (bytes < 0 ? 0 : 1),
-                              bytes, options.hflag == UNITS_SI ? "" : "i", nil, flags)
-    // #endif
+    let buf = humanize_number(7 - (bytes < 0 ? 0 : 1), bytes, options.hflag == UNITS_SI ? "" : "i", nil, flags) ?? ""
     xo_attr("value", String(bytes))
-    return buf!
+    xo_emit(fmt, buf)
   }
 
   /*
    * Print an inode count in "human-readable" format.
    */
-  func prthumanvalinode(_ bytes : Int) -> String {
+  func prthumanvalinode(_ fmt : String, _ bytes : Int) {
     let flags : HumanizeFlags = [.nospace, .decimal, .divisor_1000]
 
-    let buf = humanize_number(6 - (bytes < 0 ? 0 : 1), bytes, "", nil, flags)
-
+    let buf = humanize_number(6 - (bytes < 0 ? 0 : 1), bytes, "", nil, flags) ?? ""
     xo_attr("value", String(bytes))
-    return buf!
+    xo_emit(fmt, buf)
   }
 
   /*
@@ -501,131 +428,98 @@ let unix2003 = true
    * Attempts to avoid overflow for large filesystems.
    */
   func fsbtoblk(_ num : UInt, _ fsbs : UInt, _ bs : UInt, _ fs : String) -> UInt {
-    if ((fsbs != 0) && (fsbs < bs)) {
-      return (num / (bs / fsbs))
+    if (fsbs != 0) && (fsbs < bs) {
+      return num / (bs / fsbs)
     } else {
-      return (num * (fsbs / bs))
+      return num * (fsbs / bs)
     }
   }
 
-  func usedblks(_ sfsp : FileSystemMetadata) -> Int {
-
-    /* Call getattrlist(ATTR_VOL_SPACEUSED) to get used space info. */
-
-    struct Attrbuf {
-      var size : UInt32 = 0
-      var spaceused : UInt64 = 0
+  func usedblks(_ sfsp : FileSystemMetadata) -> UInt {
+    /* Ask for the space used on the volume. */
+    switch volumeSpaceUsed(sfsp.mntonname) {
+      case .failure(let e):
+        if e.rawValue != EINVAL {
+          xo_warnc(e.rawValue, "getattrlist failed for \(sfsp.mntonname)")
+        }
+        return sfsp.blocks - sfsp.bfree
+      case .success(let spaceused):
+        /* The structure passed isn't entirely filled out -
+         but use the preferred default value. */
+        if sfsp.bsize == 0 {
+          return UInt(spaceused) / options.blocksize
+        }
+        return UInt(spaceused) / sfsp.bsize
     }
-
-    var attrbuf = Attrbuf()
-    var attrs = attrlist()
-    attrs.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-    attrs.volattr = ATTR_VOL_INFO | UInt32(ATTR_VOL_SPACEUSED)
-    if (getattrlist(sfsp.mntonname, &attrs, &attrbuf, MemoryLayout.size(ofValue: attrbuf), 0) != 0) {
-      if (errno != EINVAL) {
-        xo_warn("getattrlist failed for \(sfsp.mntonname)")
-      }
-      return Int(sfsp.blocks - sfsp.bfree)
-    }
-
-    /* The structure passed isn't entirely filled out -
-     but use the preferred default value. */
-    if (sfsp.bsize == 0) {
-      return Int(attrbuf.spaceused) / Int(blocksize)
-    }
-
-    return Int(attrbuf.spaceused) / Int(sfsp.bsize)
   }
 
   /*
    * Print out status about a file system.
    */
   func prtstat(_ sfsp : FileSystemMetadata, _ mwp : inout maxwidths, _ tto : Bool) {
-/*    static long blocksize;
-    static int headerlen, timesthrough = 0;
-    static const char *header;
-    int64_t used, availblks, inodes;
-    const char *format;
-    const char *avail_str;
-*/
     if tto {
-      mwp.mntfrom = max(mwp.mntfrom, strlen("Filesystem"))
-      mwp.fstype = max(mwp.fstype, strlen("Type"))
-      if (options.thousands) {		/* make space for commas */
-        mwp.total += (mwp.total - 1) / 3;
-        mwp.used  += (mwp.used - 1) / 3;
-        mwp.avail += (mwp.avail - 1) / 3;
-        mwp.iused += (mwp.iused - 1) / 3;
-        mwp.ifree += (mwp.ifree - 1) / 3;
+      mwp.mntfrom = max(mwp.mntfrom, "Filesystem".count)
+      mwp.fstype = max(mwp.fstype, "Type".count)
+      if options.thousands {		/* make space for commas */
+        mwp.total += (mwp.total - 1) / 3
+        mwp.used  += (mwp.used - 1) / 3
+        mwp.avail += (mwp.avail - 1) / 3
+        mwp.iused += (mwp.iused - 1) / 3
+        mwp.ifree += (mwp.ifree - 1) / 3
       }
 
       var header : String
       if 0 != options.hflag {
-        header = "   Size";
+        header = "   Size"
         mwp.total = header.count
         mwp.used = header.count
         mwp.avail = header.count
       } else {
-        mwp.total = max(mwp.total, Int(hlen))
-        header = head
+        mwp.total = max(mwp.total, options.head.count)
+        header = options.head
       }
 
       mwp.used = max(mwp.used, "Used".count)
 
-      var avail_str : String
-      if unix2003 && 0 == options.hflag {
-        avail_str = "Available"
-      } else {
-        avail_str = "Avail"
-      }
-      mwp.avail = max(mwp.avail, strlen(avail_str))
+      let avail_str = unix2003 && 0 == options.hflag ? "Available" : "Avail"
+      mwp.avail = max(mwp.avail, avail_str.count)
 
-      xo_emit("{T:/\("Filesystem".rightPad(toLength: mwp.mntfrom))}")
+      xo_emit("{T:/%-*s}", Int32(mwp.mntfrom), "Filesystem")
       if options.Tflag {
-        xo_emit("  {T:/\("Type".rightPad(toLength: mwp.fstype))}")
+        xo_emit("  {T:/%-*s}", Int32(mwp.fstype), "Type")
       }
-      xo_emit(" {T:/\(header.leftPad(toLength: mwp.total))} {T:/\("Used".leftPad(toLength: mwp.used))} {T:/\(avail_str.leftPad(toLength: mwp.avail))} {T:Capacity}")
+      xo_emit(" {T:/%*s} {T:/%*s} {T:/%*s} {T:Capacity}",
+              Int32(mwp.total), header, Int32(mwp.used), "Used", Int32(mwp.avail), avail_str)
       if options.iflag {
         mwp.iused = max(options.hflag != 0 ? 0 : mwp.iused, "  iused".count)
         mwp.ifree = max(options.hflag != 0 ? 0 : mwp.ifree, "ifree".count)
-        xo_emit(" {T:/\("iused".leftPad(toLength: mwp.iused-2))} {T:/\("ifree".leftPad(toLength:mwp.ifree))} {T:\\%iused}")
+        xo_emit(" {T:/%*s} {T:/%*s} {T:%iused}", Int32(mwp.iused - 2), "iused", Int32(mwp.ifree), "ifree")
       }
-      xo_emit("  {T:Mounted on}\n");
+      xo_emit("  {T:Mounted on}\n")
     }
 
-    xo_open_instance("filesystem");
-    /* Check for 0 block size.  Can this happen? */
-    xo_emit("{tk:name/\(sfsp.mntfromname.rightPad(toLength: mwp.mntfrom))}")
+    xo_open_instance("filesystem")
+    xo_emit("{tk:name/%-*s}", Int32(mwp.mntfrom), sfsp.mntfromname)
     if options.Tflag {
-      xo_emit("  {:type/\(sfsp.fstypename.rightPad(toLength: mwp.fstype))}")
+      xo_emit("  {:type/%-*s}", Int32(mwp.fstype), sfsp.fstypename)
     }
-    let used = (sfsp.blocks > sfsp.bfree) ? usedblks(sfsp) : 0
+    let used = sfsp.blocks > sfsp.bfree ? usedblks(sfsp) : 0
 
-    let availblks = sfsp.bavail + UInt(used)
+    let availblks = sfsp.bavail + used
     if options.hflag != 0 {
-      prthuman(sfsp, used);
+      prthuman(sfsp, Int(used))
     } else {
       let cc = options.thousands ? "%*j'd" : "%*jd"
-      let buf1 = cc.cFormat(mwp.total, fsbtoblk(sfsp.blocks, sfsp.bsize, blocksize, sfsp.mntonname))
-      let buf2 = cc.cFormat(mwp.used, fsbtoblk(UInt(used), sfsp.bsize, blocksize, sfsp.mntonname))
-      let buf3 = cc.cFormat(mwp.avail, fsbtoblk(sfsp.bavail, sfsp.bsize, blocksize, sfsp.mntonname))
-      let format = " {t:total-blocks/\(buf1)} {t:used-blocks/\(buf2)} {t:available-blocks/\(buf3)}"
-      xo_emit(format)
+      xo_emit(" {t:total-blocks/\(cc)} {t:used-blocks/\(cc)} {t:available-blocks/\(cc)}",
+              Int32(mwp.total), Int(fsbtoblk(sfsp.blocks, sfsp.bsize, options.blocksize, sfsp.mntonname)),
+              Int32(mwp.used), Int(fsbtoblk(used, sfsp.bsize, options.blocksize, sfsp.mntonname)),
+              Int32(mwp.avail), Int(fsbtoblk(sfsp.bavail, sfsp.bsize, options.blocksize, sfsp.mntonname)))
     }
     if unix2003 {
       /* Standard says percentage must be rounded UP to next
        integer value, not truncated */
-      var value : Double
-      if availblks == 0 {
-        value = 100.0
-      }
-      else {
-        value = Double(used) / Double(availblks) * 100.0
-        if ((value - Double(Int(value))) > 0.0) {
-          value = value + 1.0
-        }
-      }
-      xo_emit(" {:used-percent/%5.0f}{U:%%}", trunc(value));
+      let value = availblks == 0 ? 100.0 : (Double(used) / Double(availblks) * 100.0).rounded(.up)
+      xo_emit(" {:used-percent/%5.0f}{U:%%}", value)
     } else {
       let x = availblks == 0 ? 100.0 : Double(used) / Double(availblks) * 100.0
       xo_emit(" {:used-percent/%5.0f}{U:%%}", x)
@@ -634,33 +528,27 @@ let unix2003 = true
       let inodes = sfsp.files
       let used = inodes - sfsp.ffree
       if 0 != options.hflag {
-        xo_emit("  ");
-        let buf = prthumanvalinode(Int(used))
-        xo_emit(" {:inodes-used/\(buf.leftPad(toLength: 5))}")
-        let buf2 = prthumanvalinode(Int(sfsp.ffree))
-        xo_emit(" {:inodes-free/\(buf2.leftPad(toLength: 5))}")
+        xo_emit("  ")
+        prthumanvalinode(" {:inodes-used/%5s}", Int(used))
+        prthumanvalinode(" {:inodes-free/%5s}", Int(sfsp.ffree))
       } else {
         let cc = options.thousands ? "%*j'd" : "%*jd"
-        let buf1 = cc.cFormat(mwp.iused, used)
-        let buf2 = cc.cFormat(mwp.ifree, sfsp.ffree)
-        let format = " {:inodes-used/\(buf1)} {:inodes-free/\(buf2)}"
-        xo_emit(format)
+        xo_emit(" {:inodes-used/\(cc)} {:inodes-free/\(cc)}",
+                Int32(mwp.iused), Int(used), Int32(mwp.ifree), Int(sfsp.ffree))
       }
-      if (inodes == 0) {
-        xo_emit(" {:inodes-used-percent/    -}{U:} ");
-      }
-      else {
-        xo_emit(" {:inodes-used-percent/%4.0f}{U:%%} ",
-                Double(used) / Double(inodes) * 100.0);
+      if inodes == 0 {
+        xo_emit(" {:inodes-used-percent/    -}{U:} ")
+      } else {
+        xo_emit(" {:inodes-used-percent/%4.0f}{U:%%} ", Double(used) / Double(inodes) * 100.0)
       }
     } else {
-      xo_emit("  ");
+      xo_emit("  ")
     }
     if sfsp.mntfromname != "total" {
-      xo_emit("  {:mounted-on/\(sfsp.mntonname)}")
+      xo_emit("  {:mounted-on}", sfsp.mntonname)
     }
-    xo_emit("\n");
-    xo_close_instance("filesystem");
+    xo_emit("\n")
+    xo_close_instance("filesystem")
   }
 
   func addstat(_ totalfsp : inout FileSystemMetadata, _ statfsp : FileSystemMetadata) {
@@ -672,124 +560,35 @@ let unix2003 = true
     totalfsp.ffree += statfsp.ffree
   }
 
-  var (head, hlen, blocksize) = {
-    var dummy : Int32 = 0
-    var bs : UInt = 0
-    let h = Darwin.getbsize(&dummy, &bs)
-    return (String(cString: h!), dummy, bs)
-  }()
-
   /*
    * Update the maximum field-width information in `mwp' based on
    * the file system specified by `sfsp'.
    */
   func update_maxwidths(_ mwp : inout maxwidths, _ sfs : FileSystemMetadata) {
-//    var sfsp = sfs
-
+    let bs = options.blocksize
     mwp.mntfrom = max(mwp.mntfrom, sfs.mntfromname.count)
     mwp.fstype = max(mwp.fstype, sfs.fstypename.count)
-    mwp.total = max(mwp.total, uint64width(fsbtoblk(sfs.blocks, sfs.bsize, blocksize, sfs.mntonname)))
-    mwp.used = max(mwp.used, uint64width(fsbtoblk(sfs.blocks - sfs.bfree, sfs.bsize, blocksize, sfs.mntonname)))
-    mwp.avail = max(mwp.avail, uint64width(fsbtoblk(sfs.bavail, sfs.bsize, blocksize, sfs.mntonname)))
+    mwp.total = max(mwp.total, uint64width(fsbtoblk(sfs.blocks, sfs.bsize, bs, sfs.mntonname)))
+    mwp.used = max(mwp.used, uint64width(fsbtoblk(sfs.blocks - sfs.bfree, sfs.bsize, bs, sfs.mntonname)))
+    mwp.avail = max(mwp.avail, uint64width(fsbtoblk(sfs.bavail, sfs.bsize, bs, sfs.mntonname)))
     mwp.iused = max(mwp.iused, uint64width(sfs.files - sfs.ffree))
     mwp.ifree = max(mwp.ifree, uint64width(sfs.ffree))
   }
 
   /* Return the width in characters of the specified value. */
-  func int64width(_ valx : Int) -> Int {
-    var len = 0
-    var val = valx
-    /* Negative or zero values require one extra digit. */
-    if (val <= 0) {
-      val = -val
-      len += 1
-    }
-    while (val > 0) {
-      len += 1
-      val /= 10
-    }
-
-    return len
-  }
-
-
   func uint64width(_ valx : UInt) -> Int {
     var len = 0
     var val = valx
-    while (val > 0) {
+    while val > 0 {
       len += 1
       val /= 10
     }
     return len
   }
 
-
-
-
-
-  // FIXME: ??  --- what is this xo_error
-  // 	xo_error(
-  var usage = """
-usage: df [--libxo] [-b | -g | -H | -h | -k | -m | -P] [-acIiln\(unix2003 ? "" : "t")] [-,] [-T type]\(unix2003 ? "[-t type]" : "")
-          [file | filesystem ...]
-"""
-
+  /// The types of file system that are not local, as the argument of `-T`.
   func makenetvfslist() -> String? {
-    var listptr : [String] = []
-    var mib = [CTL_VFS, VFS_GENERIC, VFS_MAXTYPENUM]
-
-
-    var maxvfsconf: Int32 = 0
-    var buflen = MemoryLayout.size(ofValue: maxvfsconf)
-
-    let e = withUnsafeMutablePointer(to: &maxvfsconf) {n in
-      var x = MemoryLayout.size(ofValue: n)
-      Darwin.sysctl(&mib, 3, n, &x, nil, 0)
-    }
-    if Darwin.sysctl(&mib, 3, &maxvfsconf, &buflen, nil, 0) != 0 {
-      xo_warn("sysctl failed")
-      return nil
-    }
-
-    //    #ifdef __APPLE__
-    buflen = MemoryLayout<vfsconf>.size
-    var vfc = vfsconf()
-
-    mib[2] = VFS_CONF
-    mib.append(0)
-
-    // #endif /* __APPLE__ */
-    var cnt = 0
-    for i in 0 ..< maxvfsconf {
-      mib[3] = i;
-      if 0 != sysctl(&mib, UInt32(mib.count), &vfc, &buflen, nil, 0) {
-        if (errno != ENOTSUP) {
-          xo_warn("sysctl failed");
-        }
-        continue;
-      }
-      if 0 == (vfc.vfc_flags & MNT_LOCAL) {
-        let name = withUnsafeBytes(of: vfc.vfc_name) { n in String(String(decoding: n, as: UTF8.self).prefix { $0 != "\0" }) }
-        // #else /* !__APPLE__ */
-        //        if (xvfsp->vfc_flags & VFCF_NETWORK) {
-        //           name = xvfsp->vfc_name;
-        // #endif /* __APPLE__ */
-        listptr.append(name)
-      }
-
-      /*        #ifndef __APPLE__
-       xvfsp++;
-       #endif /* !__APPLE__ */
-       */
-    }
-
-    return "no"+listptr.joined(separator: ",")
+    guard let names = nonLocalFileSystemTypes() else { return nil }
+    return "no" + names.joined(separator: ",")
   }
 }
-
-func getmntinfo() -> [FileSystemMetadata] {
-  var mntbufx : UnsafeMutablePointer<statfs>?
-  let mntsize = Int(getmntinfo_r_np(&mntbufx, MNT_NOWAIT))
-  return (0..<mntsize).map { FileSystemMetadata(from: mntbufx![$0]) }
-}
-

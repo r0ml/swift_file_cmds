@@ -33,33 +33,24 @@
  */
 
 import CMigration
-import Darwin
 
-func csum1(_ fd : Int32, _ ignore : UInt32) -> (UInt32, Int, UInt32)? {
-//	int nr;
-//	u_int lcrc;
-//	off_t total;
-//	u_char *p;
-//	u_char buf[8192];
-
+func csum1(_ fd : FileDescriptor, _ ignore : UInt32) throws -> (UInt32, Int, UInt32) {
   let bufsiz = 8192
-  var buf = Array(repeating: UInt8(0), count: bufsiz)
-	/*
-	 * 16-bit checksum, rotating right before each addition;
-	 * overflow is discarded.
-	 */
+  /*
+   * 16-bit checksum, rotating right before each addition;
+   * overflow is discarded.
+   */
   var lcrc : UInt32 = 0
   var total = 0
   while true {
-    let nr = read(fd, &buf, bufsiz)
-    if nr == 0 { break }
-    if nr < 0 { return nil }
-    total += nr
-    for x in 0..<nr {
+    let chunk = try fd.readUpToCount(bufsiz)
+    if chunk.isEmpty { break }
+    total += chunk.count
+    for b in chunk {
       if (lcrc & 1) != 0 {
         lcrc |= 0x10000
       }
-      lcrc = ((lcrc >> 1) + UInt32(buf[x]) ) & 0xffff
+      lcrc = ((lcrc >> 1) + UInt32(b)) & 0xffff
     }
   }
 

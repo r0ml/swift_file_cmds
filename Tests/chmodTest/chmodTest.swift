@@ -218,7 +218,7 @@ import Darwin
     defer { rm(bar) }
     
 //   atf_check ln -s foo bar
-    #expect( try foo.stat().permissions.rawValue == 0o100600)
+    #expect( try foo.stat(followTargetSymlink: true).permissions.rawValue == 0o100600)
     let p = try bar.stat(followTargetSymlink: false).permissions.rawValue
     #expect( p == 0o120700)
 

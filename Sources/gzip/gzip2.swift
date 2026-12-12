@@ -462,7 +462,7 @@ extension gzip {
     var stderr = FileDescriptor.standardError
 
     if !options.lflag,
-       let _ = try? outfile.stat() {
+       let _ = try? outfile.stat(followTargetSymlink: true) {
       if options.fflag {
         unlink(outfile.string)
       }
@@ -487,7 +487,7 @@ extension gzip {
     if options.kflag {
       return
     }
-    guard let nsb = try? file.stat() else {
+    guard let nsb = try? file.stat(followTargetSymlink: true) else {
       /* Must be gone already */
       return
     }

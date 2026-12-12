@@ -36,7 +36,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct cksum : ShellCommand {
   //	uint32_t val;
@@ -47,7 +46,7 @@ import Darwin
   //	void (*pfncn)(char *, uint32_t, off_t);
 
   struct CommandOptions {
-    var cfncn : (Int32, UInt32) -> (UInt32, Int, UInt32)? = crc
+    var cfncn : (FileDescriptor, UInt32) throws -> (UInt32, Int, UInt32) = crc
     var pfncn : (String?, UInt32, Int) -> () = pcrc
     var args : [String] = []
   }
@@ -85,7 +84,7 @@ import Darwin
               options.cfncn = crc32
               options.pfncn = pcrc
             default:
-              warn("illegal argument to -o option")
+              warnx("illegal argument to -o option")
               throw CmdErr(1)
           }
         case "?":
@@ -99,44 +98,39 @@ import Darwin
   }
 
   func runCommand() throws(CmdErr) {
-    var rval : Int32 = 0
+    var rval = 0
     var crc_total = UInt32(0)
 
-    if options.args.isEmpty {
-      let fd = STDIN_FILENO
-      let fn : String? = nil
-      if let vl = options.cfncn(fd, crc_total) {
+    /// Checksums one open file, and reports the result or the failure.
+    func checksum(_ fd : FileDescriptor, _ fn : String?) {
+      do {
+        let vl = try options.cfncn(fd, crc_total)
         crc_total = vl.2
         options.pfncn(fn, vl.0, vl.1)
-      } else {
-        warn(fn ?? "stdin")
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, fn ?? "stdin")
         rval = 1
       }
     }
 
+    if options.args.isEmpty {
+      checksum(.standardInput, nil)
+    }
+
     for fn in options.args {
-      let fd = open(fn, O_RDONLY, 0)
-      if fd < 0 {
-        warn(fn)
+      let fd : FileDescriptor
+      do {
+        fd = try FileDescriptor.open(FilePath(fn), .readOnly)
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, fn)
         rval = 1
         continue
       }
 
-      if let vl = options.cfncn(fd, crc_total) {
-        crc_total = vl.2
-        options.pfncn(fn, vl.0, vl.1)
-      } else {
-        warn(fn)
-        rval = 1
-      }
-      close(fd)
+      checksum(fd, fn)
+      try? fd.close()
     }
-    //    #ifdef __APPLE__
-    //    if (rval == 0 && (ferror(stdout) != 0 || fflush(stdout) != 0)) {
-    //      err(1, "stdout")
-    //    }
-    //#endif
-    exit(rval)
+    throw CmdErr(rval, "")
   }
 
   var usage = """

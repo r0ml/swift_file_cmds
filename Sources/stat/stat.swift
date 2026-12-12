@@ -380,7 +380,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
              * broken symlink.
              */
             do {
-              let stx = try FilePath(file).stat()
+              let stx = try FilePath(file).stat(followTargetSymlink: true)
               st = stx
             } catch(let e) {
               if e.rawValue == ENOENT {

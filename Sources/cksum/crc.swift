@@ -36,7 +36,6 @@
  */
 
 import CMigration
-import Darwin
 
 fileprivate let crctab : Array<UInt32> = [
 	0x0,
@@ -101,14 +100,8 @@ fileprivate let crctab : Array<UInt32> = [
  */
 // var crc_total : UInt32 = ~0;		/* The crc over a number of files. */
 
-func crc(_ fd : Int32, _ crc_totalin : UInt32) -> (UInt32, Int, UInt32)?  {
-//	uint32_t lcrc;
-//	int nr;
-//	off_t len;
-//	u_char *p;
-//	u_char buf[16 * 1024];
+func crc(_ fd : FileDescriptor, _ crc_totalin : UInt32) throws -> (UInt32, Int, UInt32) {
   let bufsiz = 16 * 1024
-  var buf = Array<UInt8>(repeating: 0, count: bufsiz)
 
   func COMPUTE(_ varx : UInt32, _ ch : UInt8) -> UInt32	{
     return (varx << 8) ^ crctab[Int(UInt8(varx >> 24) ^ ch)]
@@ -116,19 +109,18 @@ func crc(_ fd : Int32, _ crc_totalin : UInt32) -> (UInt32, Int, UInt32)?  {
 
   var lcrc : UInt32 = 0
   var len = 0
-	var crc_total = ~crc_totalin
+  var crc_total = ~crc_totalin
   while true {
-    let nr = read(fd, &buf, bufsiz)
-    if nr < 0 { return nil }
-    if nr == 0 { break }
-    len += nr
-    for x in 0..<nr {
-      lcrc = COMPUTE(lcrc, buf[x])
-      crc_total = COMPUTE(crc_total, buf[x])
+    let chunk = try fd.readUpToCount(bufsiz)
+    if chunk.isEmpty { break }
+    len += chunk.count
+    for b in chunk {
+      lcrc = COMPUTE(lcrc, b)
+      crc_total = COMPUTE(crc_total, b)
     }
   }
 
-	/* Include the length of the file. */
+  /* Include the length of the file. */
   var lenx = len
   while lenx != 0 {
     lcrc = COMPUTE(lcrc, UInt8(lenx & 0xff))
@@ -136,6 +128,6 @@ func crc(_ fd : Int32, _ crc_totalin : UInt32) -> (UInt32, Int, UInt32)?  {
     lenx = lenx >> 8
   }
 
-	crc_total = ~crc_total;
+  crc_total = ~crc_total
   return (~lcrc, len, crc_total)
 }

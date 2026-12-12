@@ -33,40 +33,30 @@
  */
 
 import CMigration
-import Darwin
 
-func csum2(_ fd : Int32, _ ignore : UInt32) -> (UInt32, Int, UInt32)? {
-/*	uint32_t lcrc;
-	int nr;
-	off_t total;
-	u_char *p;
-	u_char buf[8192];
- */
-
-	/*
-	 * Draft 8 POSIX 1003.2:
-	 *
-	 *   s = sum of all bytes
-	 *   r = s % 2^16 + (s % 2^32) / 2^16
-	 * lcrc = (r % 2^16) + r / 2^16
-	 */
+func csum2(_ fd : FileDescriptor, _ ignore : UInt32) throws -> (UInt32, Int, UInt32) {
+  /*
+   * Draft 8 POSIX 1003.2:
+   *
+   *   s = sum of all bytes
+   *   r = s % 2^16 + (s % 2^32) / 2^16
+   * lcrc = (r % 2^16) + r / 2^16
+   */
   var lcrc : UInt32 = 0
   var total = 0
   let bufsiz = 8192
-  var buf = [UInt8](repeating: 0, count: bufsiz)
 
   while true {
-    let nr = read(fd, &buf, bufsiz)
-    if nr < 0 { return nil }
-    if nr == 0 { break }
-    total += nr
-    for x in 0..<nr {
-      lcrc += UInt32(buf[x])
+    let chunk = try fd.readUpToCount(bufsiz)
+    if chunk.isEmpty { break }
+    total += chunk.count
+    for b in chunk {
+      lcrc &+= UInt32(b)
     }
   }
 
   lcrc = (lcrc & 0xffff) + (lcrc >> 16)
-	lcrc = (lcrc & 0xffff) + (lcrc >> 16)
+  lcrc = (lcrc & 0xffff) + (lcrc >> 16)
 
-	return (lcrc, total, 0)
+  return (lcrc, total, 0)
 }

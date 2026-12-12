@@ -51,22 +51,22 @@ struct touchTest : ShellTest {
     let foo = try tmpfile("foo2")
     defer { rm(foo) }
     try await run(args: ["-t", "7001010101", foo], env: ["TZ":"UTC"])
-    let m = try foo.stat()
+    let m = try foo.stat(followTargetSymlink: true)
     #expect(m.st_mtim.timeInterval == 3660)
     rm(foo)
 
     try await run(args: ["-t", "7001010101.01", foo], env: ["TZ":"UTC"])
-    let m2 = try foo.stat()
+    let m2 = try foo.stat(followTargetSymlink: true)
     #expect(m2.st_mtim.timeInterval == 3661)
     rm(foo)
 
     try await run(args: ["-t", "196912312359", foo], env: ["TZ":"UTC"])
-    let m3 = try foo.stat()
+    let m3 = try foo.stat(followTargetSymlink: true)
     #expect(m3.st_mtim.timeInterval == -60)
     rm(foo)
 
     try await run(args: ["-t", "196912312359.58", foo], env: ["TZ":"UTC"])
-    let m4 = try foo.stat()
+    let m4 = try foo.stat(followTargetSymlink: true)
     #expect(m4.st_mtim.timeInterval == -2)
     rm(foo)
 
@@ -75,22 +75,22 @@ struct touchTest : ShellTest {
     rm(foo)
 
     try await run(args: ["-d1969-12-31T23:59:58", foo], env: ["TZ":"UTC"])
-    let m6 = try foo.stat()
+    let m6 = try foo.stat(followTargetSymlink: true)
     #expect(m6.st_mtim.timeInterval == -2)
     rm(foo)
 
     try await run(args: ["-d1969-12-31 23:59:58", foo], env: ["TZ":"UTC"])
-    let m7 = try foo.stat()
+    let m7 = try foo.stat(followTargetSymlink: true)
     #expect(m7.st_mtim.timeInterval == -2)
     rm(foo)
 
     try await run(args: ["-d1970-01-01T00:59:58", foo], env: ["TZ":"CET"])
-    let m8 = try foo.stat()
+    let m8 = try foo.stat(followTargetSymlink: true)
     #expect(m8.st_mtim.timeInterval == -2)
     rm(foo)
 
     try await run(args: ["-d1970-01-01T00:59:58Z", foo], env: ["TZ":"CET"])
-    let m9 = try foo.stat()
+    let m9 = try foo.stat(followTargetSymlink: true)
     #expect(m9.st_mtim.timeInterval == 3598)
     rm(foo)
 
@@ -102,23 +102,23 @@ struct touchTest : ShellTest {
     let foo = try tmpfile("foo3")
     defer { rm(foo) }
     try await run(args: ["-t", "202403241234.56", foo], env: ["TZ":"UTC"])
-    let m = try foo.stat()
+    let m = try foo.stat(followTargetSymlink: true)
     #expect(m.st_mtim.timeInterval == jan1970)
 
     try await run(args: ["-A", "-36", foo], env: ["TZ":"UTC"])
-    let m2 = try foo.stat()
+    let m2 = try foo.stat(followTargetSymlink: true)
     #expect(m2.st_mtim.timeInterval == 1711283660)
 
     try await run(args: ["-A", "-0100", foo], env: ["TZ":"UTC"])
-    let m3 = try foo.stat()
+    let m3 = try foo.stat(followTargetSymlink: true)
     #expect(m3.st_mtim.timeInterval == 1711283600)
 
     try await run(args: ["-A", "-010000", foo], env: ["TZ":"UTC"])
-    let m4 = try foo.stat()
+    let m4 = try foo.stat(followTargetSymlink: true)
     #expect(m4.st_mtim.timeInterval == 1711280000)
 
     try await run(args: ["-A", "010136", foo], env: ["TZ":"UTC"])
-    let m5 = try foo.stat()
+    let m5 = try foo.stat(followTargetSymlink: true)
     #expect(m5.st_mtim.timeInterval == 1711283696)
   }
 
@@ -127,15 +127,15 @@ struct touchTest : ShellTest {
     let bar = try tmpfile("bar4")
     defer { rm(foo, bar) }
     try await run(args: ["-t", "202403241234.56", foo], env: ["TZ":"UTC"])
-    let m = try foo.stat()
+    let m = try foo.stat(followTargetSymlink: true)
     #expect(m.st_mtim.timeInterval == jan1970)
 
     try await run(args: ["-t", "7001010000", bar], env: ["TZ":"UTC"])
-    let m2 = try bar.stat()
+    let m2 = try bar.stat(followTargetSymlink: true)
     #expect(m2.st_mtim.timeInterval == 0)
 
     try await run(args: ["-r", foo, bar])
-    let m3 = try foo.stat()
+    let m3 = try foo.stat(followTargetSymlink: true)
     #expect(m3.st_mtim.timeInterval == jan1970)
     rm(foo, bar)
   }
@@ -146,11 +146,11 @@ struct touchTest : ShellTest {
     defer { rm(foo, bar) }
     rm(foo, bar)
     try await run(args: ["-t", "202403241234.56", foo], env: ["TZ":"UTC"])
-    let m = try foo.stat()
+    let m = try foo.stat(followTargetSymlink: true)
     #expect(m.st_mtim.timeInterval == jan1970)
 
     try await run(args: ["-c", "-t", "7001010000", foo, bar], env: ["TZ":"UTC"])
-    let m2 = try foo.stat()
+    let m2 = try foo.stat(followTargetSymlink: true)
     #expect(m2.st_mtim.timeInterval == 0)
     #expect(!bar.exists)
     try await run(args: ["-c", bar])
@@ -159,10 +159,10 @@ struct touchTest : ShellTest {
 
   @Test("Verifying that touch(1)ing an existing file sets its modification time to be later than its creation time") func rdar70075417() async throws {
     let filename = try tmpfile("XXXX6", "")
-    let c1 = try filename.stat().st_birthtim
+    let c1 = try filename.stat(followTargetSymlink: true).st_birthtim
     try await run(args: [filename])
 
-    let m1 = try filename.stat().st_mtim
+    let m1 = try filename.stat(followTargetSymlink: true).st_mtim
     // Compare with nanosecond precision: c1 and m1 can land in the same
     // second, and `timeInterval` (used elsewhere to check exact `-t` values)
     // truncates to whole seconds.

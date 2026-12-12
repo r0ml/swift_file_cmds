@@ -232,7 +232,7 @@ extension gzip {
     var second = false
   retry:
     while true {
-      sb = try? ps.stat()
+      sb = try? ps.stat(followTargetSymlink: true)
       if nil == sb || (!options.fflag && !options.cflag && nil == (sb = try? ps.stat(followTargetSymlink: false), sb).1 ) {
 
         /* lets try <path>.gz if we're decompressing */

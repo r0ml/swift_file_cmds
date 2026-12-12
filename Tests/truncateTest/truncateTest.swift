@@ -111,7 +111,7 @@ struct truncateTest : ShellTest {
     #expect(j.count == 1024, "expected file size of 1k")
     try await run(args: ["-s1M", k])
     // let jj = try k.readAsString()
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 1048576, "expected file size of 1M")
   }
 
@@ -119,10 +119,10 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("output2.txt")
     defer { rm(k) }
     try await run(args: ["-s1M", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 1048576, "expected file size of 1M")
     try await run(args: ["-s1k", k])
-    let jk = try k.stat().size
+    let jk = try k.stat(followTargetSymlink: true).size
     #expect(jk == 1024, "expected file size of 1k")
   }
 
@@ -130,10 +130,10 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("output7.txt")
     defer { rm(k) }
     try await run(args: ["-s+1k", k])
-    let jk = try k.stat().size
+    let jk = try k.stat(followTargetSymlink: true).size
     #expect(jk == 1024, "expected file size of 1k")
     try await run(args: ["-s+1047552", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 1048576, "expected file size of 1m")
   }
 
@@ -141,10 +141,10 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("output8.txt")
     defer { rm(k) }
     try await run(args: ["-s+1049600", k])
-    let jk = try k.stat().size
+    let jk = try k.stat(followTargetSymlink: true).size
     #expect(jk == 1049600, "expected file size of 1m")
     try await run(args: ["-s-1M", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 1024, "expected file size of 1k")
   }
 
@@ -156,11 +156,11 @@ struct truncateTest : ShellTest {
     try z.setPermissions(FilePermissions(rawValue: 0))
 
     try await run(status: 1, args: ["-c", "-s1k", before, z, after])
-    let jc = try before.stat().size
+    let jc = try before.stat(followTargetSymlink: true).size
     #expect(jc == 1024, "expected file size of 1k")
-    let jd = try after.stat().size
+    let jd = try after.stat(followTargetSymlink: true).size
     #expect(jd == 1024, "expected file size of 1k")
-    let je = try z.stat().size
+    let je = try z.stat(followTargetSymlink: true).size
     #expect(je == 0, "expected file size of zero")
   }
 
@@ -169,7 +169,7 @@ struct truncateTest : ShellTest {
     let j = try tmpfile("afile2")
     defer { rm(j, k) }
     try await run(args: ["-r", k, j])
-    let jc = try j.stat().size
+    let jc = try j.stat(followTargetSymlink: true).size
     #expect(jc == 4, "new file should also be 4 bytes")
   }
 
@@ -177,10 +177,10 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("output9.txt")
     defer { rm(k) }
     try await run(args: ["-s0", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 0, "expected file size of zero")
     try await run(args: ["-s+0", k])
-    let jd = try k.stat().size
+    let jd = try k.stat(followTargetSymlink: true).size
     #expect(jd == 0, "expected file size of zero")
   }
 
@@ -188,7 +188,7 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("afile3.txt", "abcd\n")
     defer { rm(k) }
     try await run(args: ["-s-100", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 0, "new file should now be zero bytes")
   }
 
@@ -196,7 +196,7 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("afile4.txt", "abcd\n")
     defer { rm(k) }
     try await run(args: ["-s%100", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 100, "new file should now be 100 bytes")
   }
 
@@ -204,7 +204,7 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("afile5.txt", "abcd\n")
     defer { rm(k) }
     try await run(args: ["-s/2", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 4, "new file should now be 4 bytes")
   }
 
@@ -212,7 +212,7 @@ struct truncateTest : ShellTest {
     let k = try tmpfile("afile6.txt", "abcd\n")
     defer { rm(k) }
     try await run(args: ["-s/10", k])
-    let jc = try k.stat().size
+    let jc = try k.stat(followTargetSymlink: true).size
     #expect(jc == 0, "new file should now be 0 bytes")
   }
 }

@@ -37,99 +37,147 @@
  */
 
 import CMigration
-import Darwin
 
-extension dd {
-
-  struct DDContext {
-    var inx : IO = IO()
-    var out : IO = IO()
-    var cbsz : ssize_t = 0
-    var cpy_cnt : Int = 0
-    var oper : String = ""
-    var fill_char : Character = "\0"
-    var ddflags : DDFlags = []
-    var speed : Int = 0
-    var ctab : [UInt8]? = nil
-    var cfunc : Function? = nil
-    var st : STAT = STAT()
-    var files_cnt = 1
-    var pending = 0
-    var intrunc = false
-    var t_prev : Double = 0
-    var t_usleep : Double = 0
-  }
-
-  typealias CFunc = ((inout DDContext) -> ())
-
+/// What the operands of dd ask for.
+struct DDOptions {
+  /// How the data is converted as it is copied.
   enum Function {
-    case def(CFunc)
-    case block(CFunc)
-    case unblock(CFunc)
+    case def, block, unblock
   }
 
-  struct arg {
-    var f : (String, inout DDContext) -> ()
-    var set : DDFlags
-    var noset : DDFlags
+  var ddflags : DDFlags = []
+  var inName : String? = nil
+  var outName : String? = nil
+  var ibs = 512
+  var obs = 512
+  var cbsz = 0
+  var inOffset = 0         // blocks to skip on input
+  var outOffset = 0        // blocks to seek on output
+  var copyLimit : UInt? = nil   // number of blocks to copy (nil: all of them)
+  var files : UInt = 1
+  var fillChar : UInt8 = 0
+  var speed : UInt = 0
+  var ctab : [UInt8]? = nil
+  var function : Function = .def
 
-    init(_ a : @escaping (String, inout DDContext) -> (), _ b : DDFlags, _ c : DDFlags) {
-      f = a
-      set = b
-      noset = c
-    }
-  }
+  /// The operand being processed, for messages.
+  var oper = ""
 
+  // MARK: parsing
 
-
-  /*
-   * args -- parse JCL syntax of dd.
-   */
-  func jcl(_ argv : [String], _ ddc : inout DDContext) {
-    // 	struct arg *ap, tmp;
-    // 	char *arg;
-
-    ddc.inx.dbsz = 512
-    ddc.out.dbsz = 512
-
-    var args = argv
-    args.removeFirst() // get rid of the command
-
+  /// Parses the JCL syntax of dd.  Problems are reported (and the program ends) as dd always did.
+  static func parse(_ arguments : [String]) -> DDOptions {
+    var o = DDOptions()
+    var args = arguments
     if args.first == "--" { args.removeFirst() } // skip delimiter before operands
 
-    for oper in args {
-      ddc.oper = oper
-      if !oper.contains("=") {
-        errx(1, "unknown operand \(oper)")
+    for operand in args {
+      guard let eq = operand.firstIndex(of: "=") else {
+        errx(1, "unknown operand \(operand)")
       }
-      let aa = oper.split(separator: "=", maxSplits: 1)
-      if (aa[1].isEmpty) {
-        errx(1, "no value specified for \(oper)")
+      o.oper = String(operand[..<eq])
+      let value = String(operand[operand.index(after: eq)...])
+      if value.isEmpty {
+        errx(1, "no value specified for \(o.oper)")
       }
-      guard let ap = argmap[String(aa[0])] else {
-        errx(1, "unknown operand \(args[0])")
+      guard let (set, noset) = flagsFor(o.oper) else {
+        errx(1, "unknown operand \(o.oper)")
       }
-      if ddc.ddflags.contains(ap.noset) {
-        errx(1, "\(args[0]): illegal argument combination or already set")
+      if o.ddflags.containsAny(of: noset) {
+        errx(1, "\(o.oper): illegal argument combination or already set")
       }
-      ddc.ddflags.insert(ap.set)
-      ap.f(String(aa[1]), &ddc)
+      o.ddflags.insert(set)
+      o.apply(value)
     }
+    o.finish()
+    return o
+  }
 
-    /* Final sanity checks. */
+  /// The flags an operand sets, and those that it can't be combined with.
+  private static func flagsFor(_ name : String) -> (DDFlags, DDFlags)? {
+    switch name {
+      case "bs": return ([.C_BS], [.C_BS, .C_OSYNC])
+      case "cbs": return ([.C_CBS], [.C_CBS])
+      case "conv": return ([], [])
+      case "count": return ([.C_COUNT], [.C_COUNT])
+      case "files": return ([.C_FILES], [.C_FILES])
+      case "fillchar": return ([.C_FILL], [.C_FILL])
+      case "ibs": return ([.C_IBS], [.C_IBS])
+      case "if": return ([.C_IF], [.C_IF])
+      case "iflag": return ([], [])
+      case "iseek", "skip": return ([.C_SKIP], [.C_SKIP])
+      case "obs": return ([.C_OBS], [.C_OBS])
+      case "of": return ([.C_OF], [.C_OF])
+      case "oflag": return ([], [])
+      case "oseek", "seek": return ([.C_SEEK], [.C_SEEK])
+      case "speed": return ([], [])
+      case "status": return ([.C_STATUS], [.C_STATUS])
+      default: return nil
+    }
+  }
 
-    if ddc.ddflags.contains(.C_BS) {
+  /// Carries out the operand named by `oper`.
+  private mutating func apply(_ arg : String) {
+    switch oper {
+      case "bs":
+        let res = blockSize(arg)
+        ibs = res
+        obs = res
+      case "cbs":
+        cbsz = blockSize(arg)
+      case "conv": convert(arg)
+      case "count":
+        let res = getNum(arg)
+        if res == UInt.max {
+          errx(1, "\(oper): Result too large")
+        }
+        copyLimit = res
+      case "files":
+        files = getNum(arg)
+        if files < 1 {
+          errx(1, "files must be between 1 and \(UInt.max)")
+        }
+      case "fillchar":
+        guard arg.utf8.count == 1, let c = arg.utf8.first else {
+          errx(1, "need exactly one fill char")
+        }
+        fillChar = c
+      case "ibs":
+        if !ddflags.contains(.C_BS) { ibs = blockSize(arg) }
+      case "if": inName = arg
+      case "iflag": inputFlags(arg)
+      case "iseek", "skip": inOffset = Int(getOffset(arg))
+      case "obs":
+        if !ddflags.contains(.C_BS) { obs = blockSize(arg) }
+      case "of": outName = arg
+      case "oflag": outputFlags(arg)
+      case "oseek", "seek": outOffset = Int(getOffset(arg))
+      case "speed": speed = getNum(arg)
+      case "status":
+        switch arg {
+          case "none": ddflags.insert(.C_NOINFO)
+          case "noxfer": ddflags.insert(.C_NOXFER)
+          case "progress": ddflags.insert(.C_PROGRESS)
+          default: errx(1, "unknown status \(arg)")
+        }
+      default: break
+    }
+  }
+
+  /// The final sanity checks.
+  private mutating func finish() {
+    if ddflags.contains(.C_BS) {
       /*
        * Bs is turned off by any conversion -- we assume the user
        * just wanted to set both the input and output block sizes
        * and didn't want the bs semantics, so we don't warn.
        */
-      if ddc.ddflags.containsAny(of: [.C_BLOCK, .C_LCASE, .C_SWAB, .C_UCASE, .C_UNBLOCK]) {
-        ddc.ddflags.remove(.C_BS)
+      if ddflags.containsAny(of: [.C_BLOCK, .C_LCASE, .C_SWAB, .C_UCASE, .C_UNBLOCK]) {
+        ddflags.remove(.C_BS)
       }
 
       /* Bs supersedes ibs and obs. */
-      if ddc.ddflags.contains(.C_BS) && ddc.ddflags.containsAny(of: [.C_IBS, .C_OBS]) {
+      if ddflags.contains(.C_BS) && ddflags.containsAny(of: [.C_IBS, .C_OBS]) {
         warnx("bs supersedes ibs and obs")
       }
     }
@@ -138,217 +186,158 @@ extension dd {
      * Ascii/ebcdic and cbs implies block/unblock.
      * Block/unblock requires cbs and vice-versa.
      */
-    if ddc.ddflags.containsAny(of: [.C_BLOCK, .C_UNBLOCK]) {
-      if !ddc.ddflags.contains(.C_CBS) {
+    if ddflags.containsAny(of: [.C_BLOCK, .C_UNBLOCK]) {
+      if !ddflags.contains(.C_CBS) {
         errx(1, "record operations require cbs")
       }
-      if (ddc.cbsz == 0) {
+      if cbsz == 0 {
         errx(1, "cbs cannot be zero")
       }
-      if ddc.ddflags.contains(.C_BLOCK) {
-        ddc.cfunc = .block(block)
-      } else {
-        ddc.cfunc = .unblock(unblock)
-      }
-    } else if ddc.ddflags.contains(.C_CBS) {
-      if ddc.ddflags.containsAny(of: [.C_ASCII, .C_EBCDIC]) {
-        if ddc.ddflags.contains(.C_ASCII) {
-          ddc.ddflags.insert(.C_UNBLOCK)
-          ddc.cfunc = .unblock(unblock)
+      function = ddflags.contains(.C_BLOCK) ? .block : .unblock
+    } else if ddflags.contains(.C_CBS) {
+      if ddflags.containsAny(of: [.C_ASCII, .C_EBCDIC]) {
+        if ddflags.contains(.C_ASCII) {
+          ddflags.insert(.C_UNBLOCK)
+          function = .unblock
         } else {
-          ddc.ddflags.insert(.C_BLOCK)
-          ddc.cfunc = .block(block)
+          ddflags.insert(.C_BLOCK)
+          function = .block
         }
       } else {
         errx(1, "cbs meaningless if not doing record operations")
       }
     } else {
-      ddc.cfunc = .def(def)
+      function = .def
     }
   }
 
-  func f_bs(_ arg : String, _ ddc : inout DDContext) {
-    let res = get_num(arg, ddc);
-    if (res < 1 || res > SSIZE_MAX) {
-      errx(1, "bs must be between 1 and \(SSIZE_MAX)")
-    }
-    ddc.inx.dbsz = Int(res)
-    ddc.out.dbsz = Int(res)
+  // MARK: lists of names
+
+  private func names(_ arg : String) -> [Substring] {
+    arg.split(separator: ",", omittingEmptySubsequences: false)
   }
 
-  func f_cbs(_ arg : String, _ ddc : inout DDContext) {
-    let res = get_num(arg, ddc)
-    if (res < 1 || res > SSIZE_MAX) {
-      errx(1, "cbs must be between 1 and \(SSIZE_MAX)")
+  /// A block size: between 1 and the largest signed integer.
+  private func blockSize(_ arg : String) -> Int {
+    let res = getNum(arg)
+    if res < 1 || res > UInt(Int.max) {
+      errx(1, "\(oper) must be between 1 and \(Int.max)")
     }
-    ddc.cbsz = Int(res)
+    return Int(res)
   }
 
-  func f_count(_ arg : String, _ ddc : inout DDContext) {
-    let res = get_num(arg, ddc)
-    if (res == UInt.max) {
-      err(1, "\(ddc.oper): \(POSIXErrno(ERANGE).localizedDescription)")
-    }
-    if (res == 0) {
-      ddc.cpy_cnt = Int.max
-    }
-    else {
-      ddc.cpy_cnt = Int(res)
-    }
-  }
-
-  func f_files(_ arg : String, _ ddc : inout DDContext) {
-    ddc.files_cnt = Int(get_num(arg, ddc))
-    if (ddc.files_cnt < 1) {
-      errx(1, "files must be between 1 and \(SIZE_MAX)")
-    }
-  }
-
-  func f_fillchar(_ arg : String, _ ddc : inout DDContext) {
-    if (strlen(arg) != 1) {
-      errx(1, "need exactly one fill char")
-    }
-    ddc.fill_char = arg.first!
-  }
-
-  func f_ibs(_ arg : String, _ ddc : inout DDContext) {
-    if !ddc.ddflags.contains(.C_BS) {
-      let res = get_num(arg, ddc)
-      if (res < 1 || res > SSIZE_MAX) {
-        errx(1, "ibs must be between 1 and \(SSIZE_MAX)")
+  private mutating func inputFlags(_ arg : String) {
+    for name in names(arg) {
+      let set : DDFlags
+      let noset : DDFlags
+      switch name {
+        case "direct": (set, noset) = ([.C_IDIRECT], [])
+        case "fullblock": (set, noset) = ([.C_IFULLBLOCK], [.C_SYNC])
+        default: errx(1, "unknown iflag \(name)")
       }
-      ddc.inx.dbsz = Int(res)
-    }
-  }
-
-  func f_if(_ arg : String, _ ddc : inout DDContext) {
-    ddc.inx.name = arg
-  }
-
-  struct iflag {
-    var set : DDFlags
-    var noset : DDFlags
-
-    init(_ a : DDFlags, _ b : DDFlags) {
-      set = a
-      noset = b
-    }
-  }
-
-
-  func f_iflag(_ arg : String, _ ddc : inout DDContext) {
-    let j = arg.split(separator: ",")
-    for tmp in j {
-      guard let ip = ilist[String(tmp)] else {
-        errx(1, "unknown iflag \(tmp)")
-//        fatalError()
+      if ddflags.containsAny(of: noset) {
+        errx(1, "\(name): illegal conversion combination")
       }
-      if ddc.ddflags.containsAny(of: ip.noset) {
-        errx(1, "\(tmp): illegal conversion combination")
-      }
-      ddc.ddflags.insert(ip.set)
+      ddflags.insert(set)
     }
   }
 
-  func f_obs(_ arg : String, _ ddc : inout DDContext) {
-    if !ddc.ddflags.contains(.C_BS) {
-      let res = get_num(arg, ddc);
-      if (res < 1 || res > SSIZE_MAX) {
-        errx(1, "obs must be between 1 and \(SSIZE_MAX)")
-      }
-      ddc.out.dbsz = Int(res)
-    }
-  }
-
-  func f_of(_ arg : String, _ ddc : inout DDContext) {
-    ddc.out.name = arg
-  }
-
-  func f_seek(_ arg : String, _ ddc : inout DDContext) {
-    ddc.out.offset = Int(get_off_t(arg, ddc))
-  }
-
-  func f_skip(_ arg : String, _ ddc : inout DDContext) {
-    ddc.inx.offset = Int(get_off_t(arg, ddc))
-  }
-
-  func f_speed(_ arg : String, _ ddc : inout DDContext) {
-    ddc.speed = Int(get_num(arg, ddc))
-  }
-
-  func f_status(_ arg : String, _ ddc : inout DDContext) {
-    if arg  == "none" {
-      ddc.ddflags.insert(.C_NOINFO)
-    }
-    else if arg == "noxfer" {
-      ddc.ddflags.insert(.C_NOXFER)
-    }
-    else if arg == "progress" {
-      ddc.ddflags.insert(.C_PROGRESS)
-    }
-    else {
-      errx(1, "unknown status \(arg)")
-    }
-  }
-
-  struct conv {
-    var set : DDFlags
-    var noset : DDFlags
-    var ctab : [UInt8]?
-
-    init(_ a : DDFlags, _ b : DDFlags, _ c : [UInt8]?) {
-      set = a
-      noset = b
-      ctab = c
-    }
-  }
-
-
-  func f_conv(_ arg : String, _ ddc : inout DDContext) {
-    let j = arg.split(separator: ".")
-    for tmp in j {
-      guard let cp = clist[String(tmp)] else {
-        errx(1, "unknown conversion \(tmp)")
-      }
-      if ddc.ddflags.containsAny(of: cp.noset) {
-        errx(1, "\(tmp): illegal conversion combination")
-      }
-      ddc.ddflags.insert(cp.set)
-      if let cc = cp.ctab {
-        ddc.ctab = cc
+  private mutating func outputFlags(_ arg : String) {
+    for name in names(arg) {
+      switch name {
+        case "direct": ddflags.insert(.C_ODIRECT)
+        case "fsync", "sync": ddflags.insert(.C_OFSYNC)
+        default: errx(1, "unknown open flag \(name)")
       }
     }
   }
 
-  func f_oflag(_ arg : String, _ ddc : inout DDContext) {
-    let j = arg.split(separator: ".")
-    for tmp in j {
-      guard let op = olist[String(tmp)] else {
-        errx(1, "unknown open flag \(tmp)")
+  private mutating func convert(_ arg : String) {
+    for name in names(arg) {
+      let set : DDFlags
+      let noset : DDFlags
+      var table : [UInt8]? = nil
+      switch name {
+        case "ascii": (set, noset, table) = ([.C_ASCII], [.C_EBCDIC], e2a_POSIX)
+        case "block": (set, noset) = ([.C_BLOCK], [.C_UNBLOCK])
+        case "ebcdic": (set, noset, table) = ([.C_EBCDIC], [.C_ASCII], a2e_POSIX)
+        case "fsync": (set, noset) = ([.C_FSYNC], [])
+        case "ibm": (set, noset, table) = ([.C_EBCDIC], [.C_ASCII], a2ibm_POSIX)
+        case "lcase": (set, noset) = ([.C_LCASE], [.C_UCASE])
+        case "noerror": (set, noset) = ([.C_NOERROR], [])
+        case "notrunc": (set, noset) = ([.C_NOTRUNC], [])
+        case "oldascii": (set, noset, table) = ([.C_ASCII], [.C_EBCDIC], e2a_32V)
+        case "oldebcdic": (set, noset, table) = ([.C_EBCDIC], [.C_ASCII], a2e_32V)
+        case "oldibm": (set, noset, table) = ([.C_EBCDIC], [.C_ASCII], a2ibm_32V)
+        case "osync": (set, noset) = ([.C_OSYNC], [.C_BS])
+        case "pareven": (set, noset) = ([.C_PAREVEN], [.C_PARODD, .C_PARSET, .C_PARNONE])
+        case "parnone": (set, noset) = ([.C_PARNONE], [.C_PARODD, .C_PARSET, .C_PAREVEN])
+        case "parodd": (set, noset) = ([.C_PARODD], [.C_PAREVEN, .C_PARSET, .C_PARNONE])
+        case "parset": (set, noset) = ([.C_PARSET], [.C_PARODD, .C_PAREVEN, .C_PARNONE])
+        case "sparse": (set, noset) = ([.C_SPARSE], [])
+        case "swab": (set, noset) = ([.C_SWAB], [])
+        case "sync": (set, noset) = ([.C_SYNC], [.C_IFULLBLOCK])
+        case "ucase": (set, noset) = ([.C_UCASE], [.C_LCASE])
+        case "unblock": (set, noset) = ([.C_UNBLOCK], [.C_BLOCK])
+        default: errx(1, "unknown conversion \(name)")
       }
-      ddc.ddflags.insert(op)
+      if ddflags.containsAny(of: noset) {
+        errx(1, "\(name): illegal conversion combination")
+      }
+      ddflags.insert(set)
+      if let table {
+        ctab = table
+      }
     }
   }
 
-  func postfix_to_mult(_ expr : Character) -> Int {
+  // MARK: numbers
+
+  private func multiplier(_ expr : Character?) -> UInt {
     switch expr {
-      case "B", "b":
-        return 512
-      case "K", "k":
-        return 1 << 10
-      case "M", "m":
-        return 1 << 20
-      case "G", "g":
-        return 1 << 30
-      case "T", "t":
-        return 1 << 40
-      case "P", "p":
-        return 1 << 50
-      case "W", "w":
-        return MemoryLayout<Int32>.size
-      default:
-        return 0
+      case "B", "b": return 512
+      case "K", "k": return 1 << 10
+      case "M", "m": return 1 << 20
+      case "G", "g": return 1 << 30
+      case "T", "t": return 1 << 40
+      case "P", "p": return 1 << 50
+      case "W", "w": return UInt(MemoryLayout<Int32>.size)
+      default: return 0
     }
+  }
+
+  /// The number `strtoumax(_, _, 0)` reads from the front of `s`: the magnitude, whether it was negative,
+  /// whether it overflowed, and what is left.  (`nil` when there are no digits at all.)
+  private func leadingNumber(_ s : Substring) -> (magnitude : UInt, negative : Bool, overflow : Bool, rest : Substring)? {
+    var rest = s.drop { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\u{0B}" || $0 == "\u{0C}" }
+    var negative = false
+    if let c = rest.first, c == "+" || c == "-" {
+      negative = c == "-"
+      rest = rest.dropFirst()
+    }
+    var radix : UInt = 10
+    if rest.first == "0" {
+      let after = rest.dropFirst()
+      if let x = after.first, x == "x" || x == "X", let h = after.dropFirst().first, h.isHexDigit {
+        radix = 16
+        rest = after.dropFirst()
+      } else {
+        radix = 8
+      }
+    }
+    var value : UInt = 0
+    var overflow = false
+    var any = false
+    while let c = rest.first, let d = c.hexDigitValue, UInt(d) < radix {
+      any = true
+      let (m, o1) = value.multipliedReportingOverflow(by: radix)
+      let (a, o2) = m.addingReportingOverflow(UInt(d))
+      if o1 || o2 { overflow = true }
+      value = a
+      rest = rest.dropFirst()
+    }
+    if !any { return nil }
+    return (value, negative, overflow, rest)
   }
 
   /*
@@ -365,183 +354,73 @@ extension dd {
    *	   separated by 'x' or 'X' (also '*' for backwards compatibility),
    *	   specifying the product of the indicated values.
    */
-  func get_num(_ valx : String, _ ddc : DDContext) -> UInt {
-    //	uintmax_t num, mult, prevnum;
-    //	char *expr;
+  private func getNum(_ val : String) -> UInt {
+    guard let n = leadingNumber(Substring(val)) else {
+      errx(1, "\(oper): invalid numeric value")
+    }
+    if n.overflow {
+      errx(1, "\(oper): Result too large")
+    }
+    // as strtoumax, a minus sign wraps around
+    var num = n.negative ? 0 &- n.magnitude : n.magnitude
+    var rest = n.rest
 
-    errno = 0;
-    let val = valx.prefix { $0.isWholeNumber }
-    var expr = String(valx.dropFirst(val.count))
-
-    guard var num = UInt(val) else {
-      errx(1, "\(ddc.oper): invalid numeric value")
+    let mult = multiplier(rest.first)
+    if mult != 0 {
+      let (p, o) = num.multipliedReportingOverflow(by: mult)
+      if o { errx(1, "\(oper): Result too large") }
+      num = p
+      rest = rest.dropFirst()
     }
 
-    let mult = UInt(postfix_to_mult(expr.first ?? " "))
-
-    if (mult != 0) {
-      let prevnum = num
-      num *= mult;
-      /* Check for overflow. */
-      if (num / mult != prevnum) {
-        errx(1, "\(ddc.oper): \(POSIXErrno(ERANGE).localizedDescription)")
-      }
-      expr.removeFirst()
-    }
-
-    switch expr.first {
+    switch rest.first {
       case nil:
         break
-      case "*", "X", "x":			/* Backward compatible. */
-        expr.removeFirst()
-        let mult = get_num(expr, ddc)
-        let prevnum = num
-        num *= mult
-        if (num / mult == prevnum) {
-          break
-        }
-        errx(1, "\(ddc.oper): \(POSIXErrno(ERANGE).localizedDescription)")
+      case "*", "X", "x":     // Backward compatible.
+        let m = getNum(String(rest.dropFirst()))
+        let (p, o) = num.multipliedReportingOverflow(by: m)
+        if o { errx(1, "\(oper): Result too large") }
+        num = p
       default:
-        errx(1, "\(ddc.oper): illegal numeric value")
+        errx(1, "\(oper): illegal numeric value")
     }
-    return (num);
+    return num
   }
 
-  /*
-   * Convert an expression of the following forms to an off_t.  This is the
-   * same as get_num(), but it uses signed numbers.
-   *
-   * The major problem here is that an off_t may not necessarily be a intmax_t.
-   */
-  func get_off_t(_ valx : String, _ ddc : DDContext) -> off_t {
-    //	intmax_t num, mult, prevnum;
-    //	char *expr;
+  /// Convert an expression of the same forms to an off_t.  This is the same as ``getNum``, but it uses signed numbers.
+  private func getOffset(_ val : String) -> Int64 {
+    guard let n = leadingNumber(Substring(val)) else {
+      errx(1, "\(oper): invalid numeric value")
+    }
+    var num : Int64
+    if n.negative {
+      if n.overflow || n.magnitude > UInt(Int64.max) + 1 { errx(1, "\(oper): Result too large") }
+      num = n.magnitude == UInt(Int64.max) + 1 ? Int64.min : -Int64(n.magnitude)
+    } else {
+      if n.overflow || n.magnitude > UInt(Int64.max) { errx(1, "\(oper): Result too large") }
+      num = Int64(n.magnitude)
+    }
+    var rest = n.rest
 
-    errno = 0
-    let val = valx.prefix { $0.isWholeNumber }
-    var expr = String(valx.dropFirst(val.count))
-    guard var num = Int(val) else {
-      errx(1, "\(ddc.oper): invalid numeric value");
+    let mult = multiplier(rest.first)
+    if mult != 0 {
+      let (p, o) = num.multipliedReportingOverflow(by: Int64(mult))
+      if o { errx(1, "\(oper): Result too large") }
+      num = p
+      rest = rest.dropFirst()
     }
 
-    let mult = postfix_to_mult(expr.first ?? " ")
-
-    if (mult != 0) {
-      let prevnum = num;
-      num *= mult
-      /* Check for overflow. */
-      if ((prevnum > 0) != (num > 0) || num / mult != prevnum) {
-        errx(1, "\(ddc.oper): \(POSIXErrno(ERANGE).localizedDescription)")
-      }
-      expr.removeFirst()
-    }
-
-    switch expr.first {
+    switch rest.first {
       case nil:
         break
-      case "*", "X", "x":			/* Backward compatible. */
-        let mult = get_off_t(String(expr.dropFirst()), ddc)
-        let prevnum = num
-        num *= Int(mult)
-        if ((prevnum > 0) == (num > 0) && num / Int(mult) == prevnum) {
-          break
-        }
-        errx(1, "\(ddc.oper): \(POSIXErrno(ERANGE).localizedDescription)")
+      case "*", "X", "x":     // Backward compatible.
+        let m = getOffset(String(rest.dropFirst()))
+        let (p, o) = num.multipliedReportingOverflow(by: m)
+        if o { errx(1, "\(oper): Result too large") }
+        num = p
       default:
-        errx(1, "\(ddc.oper): illegal numeric value")
+        errx(1, "\(oper): illegal numeric value")
     }
-    return Int64(num)
-  }
-
-  // ==============================================================
-  // from dd.h
-
-  /* Flags (in ddflags). */
-  struct DDFlags : OptionSet {
-    var rawValue : UInt
-
-    static let C_ASCII    = Self(rawValue: 1 << 0)
-    static let C_BLOCK    = Self(rawValue: 1 << 1)
-    static let C_BS       = Self(rawValue: 1 << 2)
-    static let C_CBS      = Self(rawValue: 1 << 3)
-    static let C_COUNT    = Self(rawValue: 1 << 4)
-    static let C_EBCDIC   = Self(rawValue: 1 << 5)
-    static let C_FILES    = Self(rawValue: 1 << 6)
-    static let C_IBS      = Self(rawValue: 1 << 7)
-    static let C_IF       = Self(rawValue: 1 << 8)
-    static let C_LCASE    = Self(rawValue: 1 << 9)
-    static let C_NOERROR  = Self(rawValue: 1 << 10)
-    static let C_NOTRUNC  = Self(rawValue: 1 << 11)
-    static let C_OBS      = Self(rawValue: 1 << 12)
-    static let C_OF       = Self(rawValue: 1 << 13)
-    static let C_OSYNC    = Self(rawValue: 1 << 14)
-    static let C_PAREVEN  = Self(rawValue: 1 << 15)
-    static let C_PARNONE  = Self(rawValue: 1 << 16)
-    static let C_PARODD   = Self(rawValue: 1 << 17)
-    static let C_PARSET   = Self(rawValue: 1 << 18)
-    static let C_SEEK     = Self(rawValue: 1 << 19)
-    static let C_SKIP     = Self(rawValue: 1 << 20)
-    static let C_SPARSE   = Self(rawValue: 1 << 21)
-    static let C_SWAB     = Self(rawValue: 1 << 22)
-    static let C_SYNC     = Self(rawValue: 1 << 23)
-    static let C_UCASE    = Self(rawValue: 1 << 24)
-    static let C_UNBLOCK  = Self(rawValue: 1 << 25)
-    static let C_FILL     = Self(rawValue: 1 << 26)
-    static let C_STATUS   = Self(rawValue: 1 << 27)
-    static let C_NOXFER   = Self(rawValue: 1 << 28)
-    static let C_NOINFO   = Self(rawValue: 1 << 29)
-    static let C_PROGRESS = Self(rawValue: 1 << 30)
-    static let C_FSYNC    = Self(rawValue: 1 << 31)
-
-    static let C_FDATASYNC = Self(rawValue: 1 << 32) // not used by Apple
-
-    static let C_OFSYNC   = Self(rawValue: 1 << 33)
-    static let C_IFULLBLOCK = Self(rawValue: 1 << 34)
-    static let C_IDIRECT  = Self(rawValue: 1 << 35)
-    static let C_ODIRECT  = Self(rawValue: 1 << 36)
-
-    static let C_PARITY : DDFlags = [.C_PAREVEN, .C_PARODD, .C_PARNONE, .C_PARSET]
-  }
-
-  /* Input/output stream state. */
-  struct IO {
-    var db : [UInt8] = []    /* buffer address */
-    var dbp : Int = 0 /* current buffer I/O address */
-    var dbcnt  : Int = 0 // current buffer byte count
-    var dbrcnt : Int = 0 // last read byte count
-    var dbsz   : Int = 0 // block size
-
-    var flags : IOFlags = []
-
-    var name : String? = nil  // name
-    var fd : FileDescriptor = FileDescriptor(rawValue: -1) // file descriptor
-    var offset : Int        = 0 // # of blocks to skip
-    var seek_offset : Int   = 0 // offset of last seek past output hole
-  }
-
-  struct STAT {
-    var in_full : UInt = 0 /* # of full input blocks */
-    var in_part : UInt = 0 /* # of partial input blocks */
-    var out_full: UInt = 0 /* # of full output blocks */
-    var out_part: UInt = 0 /* # of partial output blocks */
-    var trunc : UInt = 0   /* # of truncated records */
-    var swab : UInt = 0    /* # of odd-length swab blocks */
-    var bytes : UInt = 0    /* # of bytes written */
-    var start : timespec = timespec() /* start time of dd */
-  }
-
-  struct IOFlags : OptionSet {
-    let rawValue: UInt8
-
-    init(rawValue: UInt8) {
-      self.rawValue = rawValue
-    }
-
-    static let ISCHR  = IOFlags(rawValue: 0x01) // character device (warn on short)
-    static let ISPIPE = IOFlags(rawValue: 0x02) // pipe-like (see position.c)
-    static let ISTAPE = IOFlags(rawValue: 0x04) // tape
-    static let ISSEEK = IOFlags(rawValue: 0x08) // valid to seek on
-    static let NOREAD = IOFlags(rawValue: 0x10) // not readable
-    static let ISTRUNC = IOFlags(rawValue: 0x20) // valid to ftruncate()
+    return num
   }
 }
