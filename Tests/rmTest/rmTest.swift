@@ -55,24 +55,3 @@ struct rmTest : ShellTest {
     try await run(args: "--", "-bar", cd: try tmpdir())
   }
 }
-
-/*
-atf_test_case unlink_dash_filename
-unlink_dash_filename_head()
-{
-  atf_set "descr" "unlink correctly handles -filename"
-}
-unlink_dash_filename_body()
-{
-  touch -- foo bar -foo -bar
-  atf_check -s exit:0 unlink foo
-  atf_check -s exit:0 unlink -- bar
-  atf_check -s exit:0 unlink -foo
-  atf_check -s exit:0 unlink -- -bar
-}
-
-atf_init_test_cases()
-{
-  atf_add_test_case unlink_dash_filename
-}
-*/

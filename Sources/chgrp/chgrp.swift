@@ -33,15 +33,10 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
+import Synchronization
 
-let siginfo = ManagedAtomic(false)
-func siginfo_handler(_ sig : Int32) {
-  siginfo.store(true, ordering: .relaxed)
-}
-
-let unix2003 = true
+/// Set when SIGINFO arrives; cleared once the status has been reported.
+let siginfo = Mutex<Bool>(false)
 
 @main struct chgrp : ShellCommand {
 
@@ -49,8 +44,6 @@ let unix2003 = true
     var uid : UserID?
     var gid : GroupID?
     var isnumeric = false
-
-//    static const char *gname;
 
     var Hflag = false
     var Lflag = false
@@ -110,8 +103,6 @@ let unix2003 = true
       warnx("options -H, -L, -P only useful with -R")
     }
 
-    signal(SIGINFO, siginfo_handler)
-
     if options.Rflag {
       if options.hflag && (options.Hflag || options.Lflag) {
         errx(1, "the -R\(options.Hflag ? "H" : "L") and -h options may not be specified together")
@@ -135,26 +126,32 @@ let unix2003 = true
       options.fts_options.insert(.XDEV)
     }
 
-    options.gname = options.args.removeFirst()
-
-    options.gid = GroupID(a_gid(options.gname!, options.isnumeric))
+    let gname = options.args.removeFirst()
+    options.gname = gname
+    options.gid = a_gid(gname, options.isnumeric)
     return options
   }
 
   func runCommand() async throws(CmdErr) {
-    guard let ftsp = try? FTSWalker(path: options.args, options: options.fts_options, sort: nil) else {
-      err(1, "")
+    // Record each SIGINFO (control-T) so the walk below can report on the next file it visits.
+    let watcher = Task {
+      for await _ in Signal.information.notifications() {
+        siginfo.withLock { $0 = true }
+      }
+    }
+    defer { watcher.cancel() }
+
+    let ftsp : FTSWalker
+    do {
+      ftsp = try FTSWalker(path: options.args, options: options.fts_options, sort: nil)
+    } catch let e {
+      throw CmdErr(1, "\(e)")
     }
 
-    var rval : Int32 = 0
+    var rval = 0
     for var p : FTSEntry in ftsp {
-      var atflag : Int32 = 0
-
-      if (options.fts_options.contains(.LOGICAL) || (options.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)) {
-        atflag = 0
-      }else {
-        atflag = AT_SYMLINK_NOFOLLOW
-      }
+      var followLink = options.fts_options.contains(.LOGICAL) ||
+        (options.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)
 
       switch p.info {
         case .D:      /* Change it at FTS_DP. */
@@ -167,121 +164,95 @@ let unix2003 = true
           rval = 1
         case .ERR, .NS:      /* Warn, continue. */
           warnx("\(p.path): \(p.errno.localizedDescription)")
-      rval = 1
-      continue
-
-        case .SL, .SLNONE:
-      /*
-       * The only symlinks that end up here are ones that
-       * don't point to anything and ones that we found
-       * doing a physical walk.
-       */
-      atflag = AT_SYMLINK_NOFOLLOW
-      if unix2003 {
-        if options.Hflag || options.Lflag {       /* -H or -L was specified */
-          if 0 != p.errno.code {
-            warnx("\(p.name ?? "?"): \(p.errno.localizedDescription)")
-            rval = 1
-            continue
-          }
-        }
-      }
-    default:
-      break
-    }
-      if siginfo.load(ordering: .relaxed) {
-      print_info(p, 2)
-        siginfo.store(false, ordering: .relaxed)
-    }
-
-      if unix2003 {
-      /* Can only avoid updating times if both uid and gid are -1 */
-        if options.uid == nil && options.gid == nil {
+          rval = 1
           continue
-        }
-    } else {
-      if (options.uid == nil || options.uid == p.statp.userID) &&
-          (options.gid == nil || options.gid == p.statp.groupID) {
+        case .SL, .SLNONE:
+          /*
+           * The only symlinks that end up here are ones that
+           * don't point to anything and ones that we found
+           * doing a physical walk.
+           */
+          followLink = false
+          if options.Hflag || options.Lflag {       /* -H or -L was specified */
+            if 0 != p.errno.code {
+              warnx("\(p.name ?? "?"): \(p.errno.localizedDescription)")
+              rval = 1
+              continue
+            }
+          }
+        default:
+          break
+      }
+
+      if siginfo.withLock({ $0 }) {
+        print_info(p, 2)
+        siginfo.withLock { $0 = false }
+      }
+
+      /* Can only avoid updating times if both uid and gid are -1 */
+      if options.uid == nil && options.gid == nil {
         continue
       }
-    }
-      if (fchownat(AT_FDCWD, p.accpath, options.uid!.rawValue, options.gid!.rawValue, atflag) == -1 && !options.fflag) {
-        chownerr(p.path)
-      rval = 1
-      } else if 0 != options.vflag {
-        print_info(p, options.vflag);
+
+      do {
+        try FilePath(p.accpath).setOwner(user: options.uid, group: options.gid, followTargetSymlink: followLink)
+        if 0 != options.vflag {
+          print_info(p, options.vflag)
+        }
+      } catch {
+        if !options.fflag {
+          chownerr(p.path, error.code)
+          rval = 1
+        }
       }
+    }
+    throw CmdErr(rval, "")
   }
-    if 0 != errno {
-      err(1, "fts_read")
-    }
-  exit(rval);
-}
 
-  func a_gid(_ s : String, _ isn : Bool) -> UInt32 {
-    if s.isEmpty { return 0 }   /* Argument was "uid[:.]". */
+  func a_gid(_ s : String, _ isn : Bool) -> GroupID {
+    if s.isEmpty { return GroupID(0) }   /* Argument was "uid[:.]". */
 
-    // #ifdef __APPLE__
-    if !isn {
-      if let gr = getgrnam(s) {
-        return gr.pointee.gr_gid
-      }
+    if !isn, let gr = getGroupEntry(for: s) {
+      return GroupID(UInt32(gr.groupId))
     }
 
-    return id(s, "group")
-    // #else
-    //   gid = ((gr = getgrnam(s)) != NULL) ? gr->gr_gid : id(s, "group");
-    // #endif
+    return GroupID(id(s, "group"))
   }
 
   func id(_ name : String, _ type : String) -> UInt32 {
     let UID_MAX = 2147483647  /* max value for a uid_t (2^31-2) */
-    if let val = Int(name) {
-      if val <= UID_MAX {
-        return UInt32(val)
-      }
+    if let val = Int(name), val >= 0, val <= UID_MAX {
+      return UInt32(val)
     }
     errx(1, "\(name): illegal \(type) name")
   }
 
-  var euid = geteuid()
-  var groups = {
-    let ngroups_max = Int(sysconf(_SC_NGROUPS_MAX) + 1)
-    var groups = Array(repeating: gid_t(0), count: ngroups_max)
-    let ngroups = getgroups(Int32(ngroups_max), &groups)
-    return groups[0..<Int(ngroups)].map { GroupID($0) }
-  }()
-
-
-  func chownerr(_ file : String) {
+  /// Reports the failure of a change of owner or group.
+  func chownerr(_ file : String, _ code : Int32) {
 
     /* Check for chown without being root. */
-    if (errno != EPERM || (options.uid != nil && euid != 0)) {
-      warn(file);
+    if code != Errno.notPermitted.rawValue || (options.uid != nil && UserID.effective.rawValue != 0) {
+      warnc(code, file)
       return
     }
 
     /* Check group membership; kernel just returns EPERM. */
     if let gid = options.gid {
-      if !groups.contains(gid) {
+      if !(getGroups() + [effectiveGroupId]).contains(Int(gid.rawValue)) {
         warnx("you are not a member of group \(options.gname!)")
         return
       }
     }
-    warn(file)
+    warnc(code, file)
   }
 
   var usage = "usage: chgrp [-fhnvx] [-R [-H | -L | -P]] group file ..."
 
-func print_info(_ p : FTSEntry, _ vflag : Int) {
-  print(p.path, terminator: "")
-  if (vflag > 1) {
-    print(
-      ": \(p.statp.groupID) -> \(options.gid == nil ? p.statp.groupID : options.gid!)",
-      terminator: ""
-    )
-
+  func print_info(_ p : FTSEntry, _ vflag : Int) {
+    print(p.path, terminator: "")
+    if (vflag > 1) {
+      print(": \(p.statp.groupID.rawValue) -> \((options.gid ?? p.statp.groupID).rawValue)", terminator: "")
+    }
+    print("")
   }
-  print("")
-}
 }

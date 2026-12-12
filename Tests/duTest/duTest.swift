@@ -38,6 +38,7 @@ import ShellTesting
   }
 }
 
+// FIXME: implement these
 /*
  require_sparse_file_support()
  {

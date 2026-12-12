@@ -40,6 +40,7 @@ import ShellTesting
   }
 }
 
+// FIXME: implement these
 /*
  create_test_dir()
  {

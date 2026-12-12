@@ -37,6 +37,8 @@ import ShellTesting
     Issue.record("Tests not yet implemented")
   }
 }
+
+// FIXME: implement these
 /*
  atf_test_case concatenated
  concatenated_head()

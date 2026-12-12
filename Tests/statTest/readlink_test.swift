@@ -32,6 +32,7 @@ extension statTest {
   
 }
 
+// FIXME: implement these
 /*
 atf_test_case basic
 basic_head()

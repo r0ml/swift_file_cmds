@@ -33,6 +33,8 @@ import ShellTesting
     Issue.record("Tests not yet implemented")
   }
 }
+
+// FIXME: implement these
 /*
  atf_test_case df_1000 cleanup
  df_1000_head()

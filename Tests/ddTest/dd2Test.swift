@@ -14,6 +14,7 @@ extension ddTest {
   
 }
 
+// FIXME: implement these
 /*
  atf_test_case max_seek
  max_seek_head()

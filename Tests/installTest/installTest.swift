@@ -40,6 +40,8 @@ import ShellTesting
   }
 }
 
+// FIXME: implement these
+
 /*
  atf_test_case copy_to_empty
  copy_to_empty_body() {

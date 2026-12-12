@@ -28,6 +28,7 @@ extension gzipTest {
   
 }
 
+// FIXME: implement these
 /*
  # This series of tests deals with the regression surfaced in rdar://83282793,
  # file metadata was lost upon extraction.

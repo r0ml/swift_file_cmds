@@ -25,6 +25,7 @@ extension lsTest {
   
 }
 
+// FIXME: implement this
 /*
 : ${ATF_SH="atf-sh"}
 # Light wrapper for badmtime; we can't specify a cleanup/post command in our

@@ -47,6 +47,7 @@ struct cpTest : ShellTest {
   }
 }
 
+// FIXME: implement these
 /*
 check_size()
 {

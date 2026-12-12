@@ -33,14 +33,10 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
+import Synchronization
 
-let siginfo = ManagedAtomic(false)
-
-func siginfo_handler(_ sig : Int32) {
-  siginfo.store(true, ordering: .relaxed)
-}
+/// Set when SIGINFO arrives; cleared once the status has been reported.
+let siginfo = Mutex<Bool>(false)
 
 @main struct chmod : ShellCommand {
   let MAX_INHERITANCE_LEVEL = 1024
@@ -57,10 +53,9 @@ func siginfo_handler(_ sig : Int32) {
     var acloptflags : ACLOptions = []
     var ace_arg_not_required = false
     var inheritance_level = 0
-    var acl_input : acl_t? = nil
+    var acl_input : [ACL.Entry]? = nil
     var aclpos : Int = -1
-    var mode : String? = nil
-    var sett : UnsafeMutableRawPointer? = nil
+    var mode : String = ""
     var args : [String] = []
   }
 
@@ -73,41 +68,36 @@ func siginfo_handler(_ sig : Int32) {
     static let REWRITE_FLAG = Self(rawValue: 1 << 3)
     static let ORDER_FLAG = Self(rawValue: 1 << 4)
     static let INHERIT_FLAG = Self(rawValue: 1 << 5)
-    static let FOLLOW_LINK = Self(rawValue: 1 << 6)
     static let FROM_STDIN = Self(rawValue: 1 << 7)
     static let CHECK_CANONICITY = Self(rawValue: 1 << 8)
     static let REMOVE_INHERIT_FLAG = Self(rawValue: 1 << 9)
     static let REMOVE_INHERITED_ENTRIES = Self(rawValue: 1 << 10)
     static let NO_TRANSLATE = Self(rawValue: 1 << 11)
-    static let INVOKE_EDITOR = Self(rawValue: 1 << 12)
-    static let TO_STDOUT = Self(rawValue: 1 << 13)
     static let CLEAR_FLAG = Self(rawValue: 1 << 14)
   }
 
-  /*
-   FTS *ftsp;
-   FTSENT *p;
-   mode_t *set;
-   char *ep, *mode;
-   mode_t newmode;
-
-   unsigned int acloptflags = 0;
-   long aclpos = -1;
-   int inheritance_level = 0;
-   int index = 0;
-   size_t acloptlen = 0;
-   int ace_arg_not_required = 0;
-   acl_t acl_input = NULL;
-
-
-
-   ftsp = NULL;
-   p = NULL;
-   set = NULL;
-   Hflag = Lflag = Pflag = Rflag = fflag = hflag = vflag = 0;
-   */
-
   var options : CommandOptions!
+
+  /// Parses an integer the way `strtol(3)` does with a base of 0: hexadecimal after `0x`, octal after `0`.
+  func parseInteger(_ s : String) -> Int? {
+    var t = Substring(s)
+    var sign = 1
+    if t.first == "-" {
+      sign = -1
+      t = t.dropFirst()
+    } else if t.first == "+" {
+      t = t.dropFirst()
+    }
+    let value : Int?
+    if t.hasPrefix("0x") || t.hasPrefix("0X") {
+      value = Int(t.dropFirst(2), radix: 16)
+    } else if t.count > 1 && t.hasPrefix("0") {
+      value = Int(t.dropFirst(), radix: 8)
+    } else {
+      value = Int(t)
+    }
+    return value.map { $0 * sign }
+  }
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
@@ -115,7 +105,12 @@ func siginfo_handler(_ sig : Int32) {
     var backup : String? = nil
 
   optloop:
-    while let (k, _) = try go.getopt() {
+    while true {
+      /* an option that is the whole of its argument ("-a", "-w") is used up by getopt */
+      let argument = go.remaining.first
+      guard let (k, _) = try go.getopt() else { break }
+      let wholeArgument = argument == "-\(k)"
+
       switch k {
         case "H":
           options.Hflag = true
@@ -143,13 +138,10 @@ func siginfo_handler(_ sig : Int32) {
            */
           options.hflag = true
         case "a":
-          backup = "-a"
+          if wholeArgument { backup = "-a" }
           break optloop
         case "A":
-          //			acloptflags |= ACL_FLAG | ACL_TO_STDOUT;
-          //			ace_arg_not_required = 1;
-          throw CmdErr(1, "-A not implemented");
-          //			goto done;
+          throw CmdErr(1, "-A not implemented")
         case "E":
           options.acloptflags.insert([.FLAG, .FROM_STDIN] )
           break optloop
@@ -172,19 +164,16 @@ func siginfo_handler(_ sig : Int32) {
           options.ace_arg_not_required = true
           break optloop
         case "V":
-          //			acloptflags |= ACL_FLAG | ACL_INVOKE_EDITOR;
-          //			ace_arg_not_required = 1;
-          throw CmdErr(1, "-V not implemented");
-          //			goto done;
+          throw CmdErr(1, "-V not implemented")
 
           /*
            * XXX
            * "-[rwx]" are valid mode commands.  If they are the entire
-           * argument, getopt has moved past them, so decrement optind.
+           * argument, getopt has moved past them, so put them back.
            * Regardless, we're done argument processing.
            */
         case "g", "o", "r", "s",  "t", "u", "w", "X", "x":
-          backup = "-\(k)"
+          if wholeArgument { backup = "-\(k)" }
           break optloop
         case "v":
           options.vflag += 1
@@ -194,8 +183,7 @@ func siginfo_handler(_ sig : Int32) {
           throw CmdErr(1)
       }
     }
-    //  done:
-    options.args = backup == nil ? go.remaining : [backup!]+go.remaining
+    options.args = (backup.map { [$0] } ?? []) + go.remaining
 
     if (options.args.count < (options.acloptflags.contains(.FLAG) ? 1 : 2)) {
       throw CmdErr(1)
@@ -203,8 +191,6 @@ func siginfo_handler(_ sig : Int32) {
     if (!options.Rflag && (options.Hflag || options.Lflag || options.Pflag)) {
       warnx("options -H, -L, -P only useful with -R");
     }
-
-    signal(SIGINFO, siginfo_handler)
 
     if !options.acloptflags.contains(.FLAG) {
       let av0 = options.args[0]
@@ -231,7 +217,7 @@ func siginfo_handler(_ sig : Int32) {
 
           if (acloptlen > 2) {
           sploop:
-            for ch in options.args[0] {
+            for ch in options.args[0].dropFirst(2) {
               switch ch {
                 case "#":
                   options.acloptflags.insert(.ORDER_FLAG)
@@ -240,13 +226,8 @@ func siginfo_handler(_ sig : Int32) {
                     throw CmdErr(1)
                   }
                   options.args.removeFirst()
-                  errno = 0
-                  guard let aclpos = Int(options.args[0]) else {
+                  guard let aclpos = parseInteger(options.args[0]), aclpos >= 0, aclpos <= ACL.maxEntries else {
                     errx(1, "Invalid ACL entry number: \(options.args[0])")
-                  }
-
-                  if aclpos > ACL_MAX_ENTRIES || aclpos < 0 {
-                    errno = ERANGE
                   }
                   options.aclpos = aclpos
 
@@ -267,22 +248,15 @@ func siginfo_handler(_ sig : Int32) {
                   if options.inheritance_level >= MAX_INHERITANCE_LEVEL {
                     break sploop
                   }
-                  break;
                 default:
-                  errno = EINVAL;
                   throw CmdErr(1)
               }
             }
           }
-          //      apdone:
           options.args.removeFirst()
         }
       }
     }
-//  apnoacl:
-
-
-    var mode : String? = nil
 
     if options.Rflag {
       if options.hflag {
@@ -303,81 +277,64 @@ func siginfo_handler(_ sig : Int32) {
       options.fts_options = .LOGICAL
     }
 
-
     if options.acloptflags.contains(.FROM_STDIN) {
-      //      ssize_t readval = 0;
-      //      size_t readtotal = 0;
-
       let MAX_ACL_TEXT_SIZE = 4096
 
       /* Read the ACEs from STDIN */
-      var mode = Array<UInt8>()
+      var text = Array<UInt8>()
       while true {
         do {
           let k = try FileDescriptor.standardInput.readUpToCount(MAX_ACL_TEXT_SIZE)
-          //        read(STDIN_FILENO, mode + readtotal, MAX_ACL_TEXT_SIZE)
           if k.isEmpty { break }
-          mode.append(contentsOf: k)
+          text.append(contentsOf: k)
         } catch {
           errx(1, "-E specified, but read from STDIN failed")
         }
       }
 
-      if mode.isEmpty {
+      if text.isEmpty {
         errx(1, "-E specified, but read from STDIN failed");
       }
-    }
-    else {
-      mode = options.args.removeFirst()
+      options.mode = String(decoding: text, as: UTF8.self)
+    } else if !(options.acloptflags.contains(.FLAG) && options.ace_arg_not_required) {
+      /* the mode, or the ACL entry, is the next argument; the files follow it */
+      options.mode = options.args.removeFirst()
     }
 
     if options.acloptflags.contains(.FLAG) {
-
-      /* Are we deleting by entry number, verifying
-       * canonicity or performing some other operation that
-       * does not require an input entry? If so, there's no
-       * entry to convert.
+      /* Are we deleting by entry number, verifying canonicity or performing some other
+       * operation that does not require an input entry? If so, there's no entry to convert.
        */
-      if options.ace_arg_not_required {
-        // FIXME: what happens here?
-//        --argv;
+      if !options.ace_arg_not_required {
+        /* Parse the text into an ACL */
+        options.acl_input = parse_acl_entries(options.mode)
       }
-      else {
-        /* Parse the text into an ACL*/
-        let k = parse_acl_entries(mode!)
-        guard let k else {
-          errx(1, "Invalid ACL specification: \(mode!)")
-        }
-        options.acl_input = k
-      }
-    }
-    else {
-      guard let sett = setmode(mode) else {
-        errx(1, "Invalid file mode: \(mode!)")
-      }
-      options.sett = sett
-
+    } else if FileMode(parsing: options.mode) == nil {
+      errx(1, "Invalid file mode: \(options.mode)")
     }
     return options
   }
 
   func runCommand() async throws(CmdErr) {
-
-    guard let ftsp = try? FTSWalker(path: options.args, options: options.fts_options, sort: nil) else {
-      //    if ((ftsp = fts_open(++argv, fts_options, 0)) == NULL) {
-      err(1, "fts_open");
+    // Record each SIGINFO (control-T) so the walk below can report on the next file it changes.
+    let watcher = Task {
+      for await _ in Signal.information.notifications() {
+        siginfo.withLock { $0 = true }
+      }
     }
-    var rval : Int32 = 0
+    defer { watcher.cancel() }
+
+    let ftsp : FTSWalker
+    do {
+      ftsp = try FTSWalker(path: options.args, options: options.fts_options, sort: nil)
+    } catch let e {
+      throw CmdErr(1, "\(e)")
+    }
+    var rval = 0
 
     for var p in ftsp {
-      var atflag : Int32
-
-      if options.fts_options.contains(.LOGICAL) || (options.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL) {
-        atflag = 0;
-      }
-      else {
-        atflag = AT_SYMLINK_NOFOLLOW;
-      }
+      let followLink = options.fts_options.contains(.LOGICAL) ||
+        (options.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)
 
       switch p.info {
         case .D:
@@ -389,71 +346,64 @@ func siginfo_handler(_ sig : Int32) {
           rval = 1
         case .DP:			/* Already changed at FTS_D. */
           continue
-
-        case .NS:
-          if options.acloptflags.contains(.FLAG) { /* don't need stat for -N */
-            break;
+        case .NS, .ERR:		/* Warn, continue. */
+          if p.info == .NS && options.acloptflags.contains(.FLAG) { /* don't need stat for -N */
+            break
           }
-          fallthrough
-        case .ERR:			/* Warn, continue. */
           warnx("\(p.path): \(p.errno.localizedDescription)")
           rval = 1
           continue
         case .SLNONE:
           if !options.hflag {
             rval = 1
-            warnx("\(p.path): \(POSIXErrno(ENOENT).localizedDescription)")
-            continue;
+            warnx("\(p.path): \(POSIXErrno(Errno.noSuchFileOrDirectory).localizedDescription)")
+            continue
           }
-          fallthrough
         default:
-          break;
+          break
       }
 
       /* If an ACL manipulation option was specified, manipulate */
-      if options.acloptflags.contains(.FLAG)	{
-        if try 0 != modify_file_acl(options.acloptflags, p.accpath, options.acl_input, options.aclpos, options.inheritance_level, !options.hflag) {
-          rval = 1;
+      if options.acloptflags.contains(.FLAG) {
+        if try 0 != modify_file_acl(options.acloptflags, p.accpath, options.acl_input, options.aclpos, !options.hflag) {
+          rval = 1
         }
       }
       else {
-
-        let newmode = getmode(options.sett, p.statp.permissions.rawValue)
+        let oldmode = p.statp.permissions.rawValue
+        guard let newmode = FileMode(parsing: options.mode, applyingTo: FileMode(oldmode))?.rawValue else {
+          throw CmdErr(1, "Invalid file mode: \(options.mode)")
+        }
         /*
          * With NFSv4 ACLs, it is possible that applying a mode
          * identical to the one computed from an ACL will change
          * that ACL.
          */
-        if newmode /* & ALLPERMS) */ == p.statp.permissions.rawValue /* & ALLPERMS)) */ {
+        if newmode & 0o7777 == oldmode & 0o7777 {
           continue
         }
-        if (fchmodat(AT_FDCWD, p.accpath, newmode, atflag) == -1 && !options.fflag) {
-          warn("Unable to change file mode on \(p.path)")
-          rval = 1
-        } else if 0 != options.vflag || siginfo.load(ordering: .relaxed) {
-          print(p.path, terminator: "")
+        do {
+          try FilePath(p.accpath).setPermissions(FilePermissions(rawValue: newmode & 0o7777), followTargetSymlink: followLink)
+          if 0 != options.vflag || siginfo.withLock({ $0 }) {
+            print(p.path, terminator: "")
 
-          if options.vflag > 1 || siginfo.load(ordering: .relaxed) {
-            let m1 = strmode(p.statp.type, p.statp.permissions)
-            let m2 = strmode(p.statp.type, FilePermissions(rawValue: newmode))
-
-            let a = String(p.statp.permissions.rawValue, radix: 8)
-            // FIXME: filetype does not save the rawValue
-            let b = String(newmode, radix: 8)
-            print(": 0\(a) [\(m1)] -> 0\(b) [\(m2)]", terminator: "")
+            if options.vflag > 1 || siginfo.withLock({ $0 }) {
+              let m1 = strmode(p.statp.type, p.statp.permissions)
+              let m2 = strmode(p.statp.type, FilePermissions(rawValue: newmode))
+              print(": 0\(String(oldmode, radix: 8)) [\(m1)] -> 0\(String(newmode, radix: 8)) [\(m2)]", terminator: "")
+            }
+            print("")
+            siginfo.withLock { $0 = false }
           }
-          print("")
-          siginfo.store(false, ordering: .relaxed)
+        } catch {
+          if !options.fflag {
+            warnc(error.code, "Unable to change file mode on \(p.path)")
+            rval = 1
+          }
         }
-
       }
-
     }
-    if 0 != Darwin.errno {
-      err(1, "fts_read")
-    }
-
-    exit(rval);
+    throw CmdErr(rval, "")
   }
 
   var usage = """

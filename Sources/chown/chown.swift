@@ -33,35 +33,12 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
+import Synchronization
 
-/*static uid_t uid;
-static gid_t gid;
-static int ischown;
-#ifdef __APPLE__
-static int isnumeric = 0;
-#endif
-static const char *gname;
- */
-
-let siginfo = ManagedAtomic(false)
-
-func siginfo_handler(_ sig : Int32) {
-  siginfo.store(true, ordering: .relaxed)
-}
-
-
-let unix2003_compat = true  // COMPAT_MODE("bin/chown", "Unix2003");
+/// Set when SIGINFO arrives; cleared once the status has been reported.
+let siginfo = Mutex<Bool>(false)
 
 @main struct chown : ShellCommand {
-  //	FTS *ftsp;
-  //	FTSENT *p;
-  //	int ch, fts_options, rval;
-  //	char *cp;
-
-
-  //  ischown = (strcmp(basename(argv[0]), "chown") == 0);
 
   struct CommandOptions {
     var Hflag = false
@@ -74,8 +51,10 @@ let unix2003_compat = true  // COMPAT_MODE("bin/chown", "Unix2003");
     var xflag = false
     var isnumeric = false
     var fts : FTSFlags = []
-    var uid : uid_t?
-    var gid : gid_t?
+    /// The new owner; `nil` leaves the owner as it is.
+    var uid : UserID?
+    /// The new group; `nil` leaves the group as it is.
+    var gid : GroupID?
     var gname : String = ""
     var args : [String] = []
   }
@@ -86,7 +65,6 @@ let unix2003_compat = true  // COMPAT_MODE("bin/chown", "Unix2003");
     var options = CommandOptions()
 
     let go = BSDGetopt("HLPRfhnvx")
-    // #ifdef __APPLE__
     while let (k, _) = try go.getopt() {
       switch k {
         case "H":
@@ -128,17 +106,18 @@ let unix2003_compat = true  // COMPAT_MODE("bin/chown", "Unix2003");
       warnx("options -H, -L, -P only useful with -R")
     }
 
-    let k = options.args.removeFirst()
-    let j = k.split(separator: ":", maxSplits: 1)
-    if j.count == 1 {
-      options.uid = a_uid(String(j[0]), options.isnumeric)
+    /* owner[:group], or :group */
+    let spec = options.args.removeFirst()
+    if let colon = spec.firstIndex(of: ":") {
+      let gname = String(spec[spec.index(after: colon)...])
+      if !gname.isEmpty {
+        options.gname = gname
+        options.gid = a_gid(gname, options.isnumeric)
+      }
+      options.uid = a_uid(String(spec[..<colon]), options.isnumeric)
     } else {
-      options.gname = String(j[0])
-      options.gid = a_gid(options.gname, options.isnumeric)
-      options.uid = a_uid(String(j[1]), options.isnumeric)
+      options.uid = a_uid(spec, options.isnumeric)
     }
-
-    signal(SIGINFO, siginfo_handler)
 
     if options.Rflag {
       if (options.hflag && (options.Hflag || options.Lflag)) {
@@ -166,24 +145,27 @@ let unix2003_compat = true  // COMPAT_MODE("bin/chown", "Unix2003");
     return options
   }
 
-
   func runCommand() async throws(CmdErr) {
-    var rval : Int32 = 0
+    // Record each SIGINFO (control-T) so the walk below can report on the next file it visits.
+    let watcher = Task {
+      for await _ in Signal.information.notifications() {
+        siginfo.withLock { $0 = true }
+      }
+    }
+    defer { watcher.cancel() }
 
+    let ftsp : FTSWalker
     do {
-      let ftsp = try FTSWalker(path: options.args, options: options.fts, sort: nil)
+      ftsp = try FTSWalker(path: options.args, options: options.fts, sort: nil)
+    } catch let e {
+      throw CmdErr(1, "\(e)")
+    }
+
+    var rval = 0
 
     for var p in ftsp {
-
-      var atflag : Int32 = 0
-
-      if options.fts.contains(.LOGICAL) ||
-          (options.fts.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL) {
-        atflag = 0
-      }
-      else {
-        atflag = AT_SYMLINK_NOFOLLOW;
-      }
+      var followLink = options.fts.contains(.LOGICAL) ||
+        (options.fts.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)
 
       switch p.info {
         case .D:			/* Change it at FTS_DP. */
@@ -198,122 +180,95 @@ let unix2003_compat = true  // COMPAT_MODE("bin/chown", "Unix2003");
           warnx("\(p.path): \(p.errno.localizedDescription)")
           rval = 1
           continue
-          // #ifdef __APPLE__
         case .SL, .SLNONE:
           /*
            * The only symlinks that end up here are ones that
            * don't point to anything and ones that we found
            * doing a physical walk.
            */
-          atflag = AT_SYMLINK_NOFOLLOW
-          if (unix2003_compat) {
-            if (options.Hflag || options.Lflag) {       /* -H or -L was specified */
-              if p.errno.code != 0 {
-                warnx("\(p.name!): \(p.errno.localizedDescription)")
-                rval = 1
-                continue
-              }
+          followLink = false
+          if (options.Hflag || options.Lflag) {       /* -H or -L was specified */
+            if p.errno.code != 0 {
+              warnx("\(p.name ?? "?"): \(p.errno.localizedDescription)")
+              rval = 1
+              continue
             }
           }
-
-          // #endif
         default:
-          break;
+          break
       }
-      if siginfo.load(ordering: .relaxed) {
-        print_info(p, 2);
-        siginfo.store(false, ordering: .relaxed)
+      if siginfo.withLock({ $0 }) {
+        print_info(p, 2)
+        siginfo.withLock { $0 = false }
       }
-      if (unix2003_compat) {
-        /* Can only avoid updating times if both uid and gid are -1 */
-        if ((options.uid == nil) && (options.gid == nil)) {
-          continue
-        }
-      } else {
-        if ((options.uid == nil || options.uid! == p.statp.userID.rawValue) &&
-            (options.gid == nil || options.gid! == p.statp.groupID.rawValue)) {
-          continue
-        }
-      }
-      if (fchownat(AT_FDCWD, p.accpath, options.uid!, options.gid!, atflag)
-          == -1 && !options.fflag) {
-        chownerr(p.path)
-        rval = 1
-      } else if options.vflag != 0 {
-        print_info(p, options.vflag)
-      }
-    }
-    } catch(let e) {
-      err(1, e.localizedDescription)
-    }
 
-    exit(rval)
+      /* Can only avoid updating times if both uid and gid are -1 */
+      if options.uid == nil && options.gid == nil {
+        continue
+      }
+
+      do {
+        try FilePath(p.accpath).setOwner(user: options.uid, group: options.gid, followTargetSymlink: followLink)
+        if options.vflag != 0 {
+          print_info(p, options.vflag)
+        }
+      } catch {
+        if !options.fflag {
+          chownerr(p.path, error.code)
+          rval = 1
+        }
+      }
+    }
+    throw CmdErr(rval, "")
   }
 
-  func a_gid(_ s : String, _ isn : Bool) -> gid_t? {
+  /// The group a name or number stands for; an empty argument leaves the group alone.
+  func a_gid(_ s : String, _ isn : Bool) -> GroupID? {
     if s.isEmpty { return nil }   /* Argument was "uid[:.]". */
 
-    // #ifdef __APPLE__
-    if !isn {
-      if let gr = getgrnam(s) {
-        return gr.pointee.gr_gid
-      }
+    if !isn, let gr = getGroupEntry(for: s) {
+      return GroupID(UInt32(gr.groupId))
     }
 
-    return id(s, "group")
-    // #else
-    // 	gid = ((gr = getgrnam(s)) != NULL) ? gr->gr_gid : id(s, "group");
-    // #endif
+    return GroupID(id(s, "group"))
   }
 
-  func a_uid(_ s : String, _ isn : Bool) -> uid_t? {
+  /// The user a name or number stands for; an empty argument leaves the owner alone.
+  func a_uid(_ s : String, _ isn : Bool) -> UserID? {
     if s.isEmpty { return nil }			/* Argument was "[:.]gid". */
 
-    // #ifdef __APPLE__
-    if !isn {
-      if let pw = getpwnam(s) {
-        return pw.pointee.pw_uid
-      }
+    if !isn, let pw = getPasswd(for: s) {
+      return UserID(UInt32(pw.userId))
     }
-    return id(s, "user")
+    return UserID(id(s, "user"))
   }
 
-
-
-  func id(_ name : String, _ type : String) -> uid_t {
+  func id(_ name : String, _ type : String) -> UInt32 {
     let UID_MAX = 2147483647  /* max value for a uid_t (2^31-2) */
-    if let val = Int(name) {
-      if val <= UID_MAX {
-        return uid_t(val)
-      }
+    if let val = Int(name), val >= 0, val <= UID_MAX {
+      return UInt32(val)
     }
     errx(1, "\(name): illegal \(type) name")
   }
 
-  var euid = geteuid()
-  var groups = {
-    let ngroups_max = Int(sysconf(_SC_NGROUPS_MAX) + 1)
-    var groups = Array(repeating: gid_t(0), count: ngroups_max)
-    let ngroups = getgroups(Int32(ngroups_max), &groups)
-    return groups[0..<Int(ngroups)]
-  }()
-
-  func chownerr(_ file : String) {
+  /// Reports the failure of a change of owner or group.
+  func chownerr(_ file : String, _ code : Int32) {
+    let euid = UserID.effective.rawValue
 
     /* Check for chown without being root. */
-    if (errno != EPERM || (options.uid != nil && euid != 0)) {
-      warn(file);
+    if code != Errno.notPermitted.rawValue || (options.uid != nil && euid != 0) {
+      warnc(code, file)
       return
     }
 
     /* Check group membership; kernel just returns EPERM. */
-    if let gid = options.gid {
-      if !groups.contains(gid) {
+    if let gid = options.gid, euid != 0 {
+      if !(getGroups() + [effectiveGroupId]).contains(Int(gid.rawValue)) {
         warnx("you are not a member of group \(options.gname)")
         return
       }
     }
-    warn(file)
+    warnc(code, file)
   }
 
   var usage = """
@@ -324,9 +279,10 @@ usage: chown [-fhnvx] [-R [-H | -L | -P]] owner[:group] file ...
   func print_info(_ p : FTSEntry, _ vflag : Int) {
     print(p.path, terminator: "")
     if (vflag > 1) {
-      print(": \(p.statp.userID):\(p.statp.groupID) -> \(options.uid == nil ? p.statp.userID : UserID(options.uid!) ):\(options.gid == nil ? p.statp.groupID : GroupID(options.gid!) )",
-            terminator: "")
+      let newUser = (options.uid ?? p.statp.userID).rawValue
+      let newGroup = (options.gid ?? p.statp.groupID).rawValue
+      print(": \(p.statp.userID.rawValue):\(p.statp.groupID.rawValue) -> \(newUser):\(newGroup)", terminator: "")
     }
-    print("");
+    print("")
   }
 }

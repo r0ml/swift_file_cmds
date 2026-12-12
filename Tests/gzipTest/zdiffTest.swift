@@ -30,6 +30,8 @@
 extension gzipTest {
   
 }
+
+// FIXME: implement these
 /*
  specials="foo'bar foo\"bar foo\$bar"
 

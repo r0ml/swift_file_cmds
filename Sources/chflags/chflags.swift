@@ -33,51 +33,10 @@
  */
 
 import CMigration
-import Atomics
-
-import Darwin
-
-
-struct ATFlags : OptionSet {
-  var rawValue : Int32 = 0
-
-  init(rawValue : Int32 = 0)  {
-    self.rawValue = rawValue
-  }
-
-  static let EACCESS = ATFlags(rawValue: AT_EACCESS)
-  static let SYMLINK_NOFOLLOW = ATFlags(rawValue: AT_SYMLINK_NOFOLLOW)
-  static let SYMLINK_FOLLOW = ATFlags(rawValue: AT_SYMLINK_FOLLOW)
-  static let REMOVEDIR = ATFlags(rawValue: AT_REMOVEDIR)
-  static let REALDEV = ATFlags(rawValue: AT_REALDEV)
-  static let FDONLY = ATFlags(rawValue: AT_FDONLY)
-  static let SYMLINK_NOFOLLOW_ANY = ATFlags(rawValue: AT_SYMLINK_NOFOLLOW_ANY)
-  static let RESOLVE_BENEATH = ATFlags(rawValue: AT_RESOLVE_BENEATH)
-}
-
+import Synchronization
 
 @main struct chflags : ShellCommand {
-  
-  /* No chflagsat(), provide a shim to minimize the later diff. */
-  fileprivate func chflagsat(_ fd : Int, _  path : String, _ flags : UInt32, _ atflag : ATFlags) -> Int32 {
-    
-    /*
-     * This shim only provides proper semantics for AT_FDCWD and atflag with
-     * either nothing set or only AT_SYMLINK_NOFOLLOW.  This is a fairly
-     * narrow use-case, and this is likely to be sufficient going forward.
-     */
-    
-    //    assert(fd == AT_FDCWD);
-    //    assert((atflag & ~AT_SYMLINK_NOFOLLOW) == 0);
-    
-    if atflag.contains(.SYMLINK_NOFOLLOW) {
-      return Darwin.lchflags(path, flags)
-    }
-    else {
-      return Darwin.chflags(path, flags)
-    }
-  }
-  
+
   struct CommandOptions {
     var Hflag = false
     var Lflag = false
@@ -89,8 +48,8 @@ struct ATFlags : OptionSet {
     var fts_options : FTSFlags = []
     var args : [String] = []
     var oct = false
-    var set : UInt = 0
-    var clear : UInt = 0
+    var set : FileFlags = []
+    var clear : FileFlags = []
 //    var sortfcn : ((FTSEntry, FTSEntry) -> ComparisonResult)?
 
   }
@@ -166,23 +125,17 @@ struct ATFlags : OptionSet {
     let flags = opts.args.removeFirst()
     
     if let ff = flags.first, ff >= "0" && ff <= "7" {
-      if let val = Int(flags, radix: 8) {
-        if val < 0 {
-          throw CmdErr(1, POSIXErrno(ERANGE).description)
-        }
-        opts.set = UInt(val)
-        opts.oct = true
-      } else {
+      guard let val = UInt32(flags, radix: 8) else {
         throw CmdErr(1, "invalid flags: \(flags)")
       }
+      opts.set = FileFlags(rawValue: val)
+      opts.oct = true
     } else {
-      let k = flags.withCString { j in
-        var jm : UnsafeMutablePointer<CChar>? = UnsafeMutablePointer(mutating: j)
-        return Darwin.strtofflags(&jm, &opts.set, &opts.clear) }
-      if k != 0 {
+      guard let (set, clear) = strtofflags(flags) else {
         throw CmdErr(1, "invalid flag: \(flags)")
       }
-      opts.clear = ~opts.clear
+      opts.set = set
+      opts.clear = clear
       opts.oct = false
     }
     return opts
@@ -190,7 +143,13 @@ struct ATFlags : OptionSet {
   
   func runCommand() async throws(CmdErr) {
     
-    Darwin.signal(SIGINFO, siginfo_handler)
+    // Record each SIGINFO (control-T) so the walk below can report on the next file it changes.
+    let watcher = Task {
+      for await _ in Signal.information.notifications() {
+        siginfo.withLock { $0 = true }
+      }
+    }
+    defer { watcher.cancel() }
     
     var ftsp : FTSWalker
     do {
@@ -200,70 +159,56 @@ struct ATFlags : OptionSet {
     }
     
     var rval = 0
-    var atflag = ATFlags()
     
-    while var p = ftsp.next() { //}  for (rval = 0; (void)(errno = 0), (p = fts_read(ftsp)) != NULL;) {
-                                //      int atflag;
+    while var p = ftsp.next() {
       
-      if (options.fts_options.contains(.LOGICAL) ||
-          (options.fts_options.contains(.COMFOLLOW) &&
-           p.level == CMigration.FTS_ROOTLEVEL)) {
-        atflag = []
-      }
-      else {
-        atflag = .SYMLINK_NOFOLLOW;
-      }
-      
-      var newflags : UInt = 0
+      let followLink = options.fts_options.contains(.LOGICAL) ||
+        (options.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)
       
       switch p.info {
         case .D:	/* Change it at FTS_DP if we're recursive. */
           if !options.Rflag {
-            p.setAction(.SKIP);
+            p.setAction(.SKIP)
           }
-          continue;
-        case .DNR:			/* Warn, chflags. */
+          continue
+        case .DNR, .ERR, .NS:		/* Warn, continue. */
           warnx("\(p.path): \(p.errno.description)")
           rval = 1
-        case .ERR, .NS:			/* Warn, continue. */
-          warnx("\(p.path): \(p.errno.description)")
-          rval = 1;
+          continue
         default:
-          break;
+          break
       }
       
-      let oflags = UInt(p.statp.flags.rawValue)
-      if options.oct {
-        newflags = options.set
-      }
-      else {
-        newflags = (oflags | options.set) & options.clear
-      }
+      let oflags = p.statp.flags
+      let newflags = options.oct ? options.set : oflags.union(options.set).subtracting(options.clear)
       
-      if (newflags == oflags) {
+      if newflags == oflags {
         continue
       }
-      if (chflagsat(Int(AT_FDCWD), p.accpath, UInt32(newflags), atflag) == -1 && !options.fflag) {
-        warn(p.path);
-        rval = 1;
-      } else if (options.vflag > 0 || (siginfo.load(ordering: .relaxed) ) ) {
-        print(p.path, terminator: "")
-        if (options.vflag > 1 || (siginfo.load(ordering: .relaxed) ) ) {
-          print(": 0\(String(oflags, radix: 8)) -> 0\(String(newflags,  radix: 8))", terminator: "")
+      
+      do {
+        try FilePath(p.accpath).setFlags(newflags, followTargetSymlink: followLink)
+        if options.vflag > 0 || siginfo.withLock { $0 } {
+          print(p.path, terminator: "")
+          if options.vflag > 1 || siginfo.withLock { $0 } {
+            print(": 0\(String(oflags.rawValue, radix: 8)) -> 0\(String(newflags.rawValue, radix: 8))", terminator: "")
+          }
+          print("")
+          siginfo.withLock { $0 = false }
         }
-        print("");
-        siginfo.store(false, ordering: .relaxed)
+      } catch {
+        if !options.fflag {
+          warnc(error.code, p.path)
+          rval = 1
+        }
       }
     }
-    throw CmdErr(rval, "");
+    throw CmdErr(rval, "")
   }
   
   
   var usage : String = "usage: chflags [-fhvx] [-R [-H | -L | -P]] flags file ..."
 }
 
-let siginfo = ManagedAtomic<Bool>(false)
-
-func siginfo_handler(_  sig  : Int32) {
-  siginfo.store(true, ordering: .relaxed)
-}
+/// Set when SIGINFO arrives; cleared once the status has been reported.
+let siginfo = Mutex<Bool>(false)
