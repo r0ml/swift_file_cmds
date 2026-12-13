@@ -33,25 +33,14 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct mkdir : ShellCommand {
-
-
-  // int ch, exitval, success, pflag;
-  // mode_t omode;
-  // void *set = NULL;
-
-  // omode = pflag = 0;
-
-  // var vflag : Bool = false
 
   struct CommandOptions {
     var mode : String?
     var pflag : Bool = false
     var vflag : Bool = false
     var args : [String] = []
-    var omode : mode_t = 0
   }
 
   var options : CommandOptions!
@@ -82,49 +71,34 @@ import Darwin
     if opts.args.isEmpty {
       throw CmdErr(64)
     }
-
-
-    if opts.mode == nil {
-      opts.omode = S_IRWXU | S_IRWXG | S_IRWXO
-    } else {
-      let set = Darwin.setmode(opts.mode)
-      if set == nil {
-        throw CmdErr(64, "invalid file mode: \(opts.mode ?? "")");
-      }
-      opts.omode = Darwin.getmode(set, S_IRWXU | S_IRWXG | S_IRWXO);
-      free(set);
-    }
     return opts
   }
 
   func runCommand() async throws(CmdErr) {
-    var success = 0
+    let allAccess : DirMode = 0o777
+    var omode = allAccess
+    if let m = options.mode {
+      guard let change = ModeChange.compile(m) else {
+        errx(1, "invalid file mode: \(m)")
+      }
+      omode = change.apply(to: allAccess)
+    }
+
     var exitval = 0
-    for tap in options.args {
-      let ta = FilePath(tap)
+    for arg in options.args {
+      var success : Int
       if options.pflag {
-        success = build(ta.string, options.omode, options.vflag);
-      } else if (Darwin.mkdir(ta.string, options.omode) < 0) {
-        if (errno == ENOTDIR || errno == ENOENT) {
-          let j = ta.removingLastComponent()
-          warnx(j.string)
-/*          ta.withCString { n in
-            let k = strdup(n)
-            if let j = Darwin.dirname(k) {
-              warnx(String(validatingCString: j) ?? "??" )
-            }
-            free(k)
-          }
- */
-        }
-        else {
-          warnx(ta.string)
-        }
-        success = 0;
+        success = build(arg, omode)
       } else {
-        success = 1;
-        if options.vflag {
-          print(ta.string);
+        let failure = makeDirectoryNode(arg, omode)
+        if failure != 0 {
+          warnc(failure, failure == ENOTDIR_CODE || failure == ENOENT_CODE ? dirname(arg) : arg)
+          success = 0
+        } else {
+          success = 1
+          if options.vflag {
+            print(arg)
+          }
         }
       }
       if success == 0 {
@@ -139,84 +113,96 @@ import Darwin
        * as chmod will (obviously) ignore the umask.  Do this
        * on newly created directories only.
        */
-      if (success == 1 && options.mode != nil && Darwin.chmod(ta.string, options.omode) == -1) {
-        warnx(ta.string)
-        exitval = 1;
+      if success == 1 && options.mode != nil {
+        let failure = changeMode(arg, omode)
+        if failure != 0 {
+          warnc(failure, arg)
+          exitval = 1
+        }
       }
     }
-    Darwin.exit(Int32(exitval))
+    exit(exitval)
   }
 
+  /// What `dirname(3)` makes of `path`.
+  func dirname(_ path : String) -> String {
+    var b = Array(path.utf8)
+    func trimSlashes() { while b.count > 1 && b.last == 0x2F { b.removeLast() } }
+    if b.isEmpty { return "." }
+    trimSlashes()
+    if b == [0x2F] { return "/" }
+    guard let slash = b.lastIndex(of: 0x2F) else { return "." }
+    b.removeSubrange(slash...)
+    trimSlashes()
+    if b.isEmpty { return "/" }
+    return String(decoding: b, as: UTF8.self)
+  }
 
   /*
    * Returns 1 if a directory has been created,
    * 2 if it already existed, and 0 on failure.
    */
-  func build(_ path : String, _ omode : mode_t, _ verbose : Bool) -> Int {
-    var sb : stat = Darwin.stat()
-    var oumask : mode_t = 0
+  func build(_ path : String, _ omode : DirMode) -> Int {
+    let bytes = Array(path.utf8)
+    var oumask : DirMode = 0
     var retval = 1
+    var first = true
+    var last = false
+    var i = 0
+    if bytes.first == 0x2F { i = 1 }  // Skip leading '/'.
 
-    var pp = path.split(separator: "/", omittingEmptySubsequences: false)
-    if pp.first?.isEmpty == true { // Skip leading
-      pp.removeFirst()
-    }
-
-    if pp.last?.isEmpty == true { // remove final /
-      pp.removeLast()
-    }
-
-    /*
-     * POSIX 1003.2:
-     * For each dir operand that does not name an existing
-     * directory, effects equivalent to those caused by the
-     * following command shall occcur:
-     *
-     * mkdir -p -m $(umask -S),u+wx $(dirname dir) &&
-     *    mkdir [-m mode] dir
-     *
-     * We change the user's umask and then restore it,
-     * instead of doing chmod's.
-     */
-    oumask = Darwin.umask(0);
-    let numask = oumask & ~(S_IWUSR | S_IXUSR)
-    Darwin.umask(numask)
-
-    while pp.last?.isEmpty == true { pp.removeLast() }
-
-    for p in 0..<pp.count {
-      let pth = pp[0...p].joined(separator: "/")
-      let last = p == pp.count - 1
-      if Darwin.mkdir(pth, last ? omode : S_IRWXU | S_IRWXG | S_IRWXO) < 0 {
-        if (errno == EEXIST || errno == EISDIR) {
-          if stat(pth, &sb) < 0 {
-            warnx(pth)
-            retval = 0
-            break
-          } else if (!S_ISDIR(sb.st_mode)) {
-            if last {
-              errno = EEXIST
-            }
-            else {
-              errno = ENOTDIR
-            }
-            warnx(pth)
-            retval = 0
-            break
+    while !last {
+      if i >= bytes.count {
+        last = true
+      } else if bytes[i] != 0x2F {
+        i += 1
+        continue
+      }
+      if !last && i + 1 >= bytes.count { last = true }
+      let pth = String(decoding: bytes[0..<i], as: UTF8.self)
+      if first {
+        /*
+         * POSIX 1003.2:
+         * For each dir operand that does not name an existing
+         * directory, effects equivalent to those caused by the
+         * following command shall occcur:
+         *
+         * mkdir -p -m $(umask -S),u+wx $(dirname dir) &&
+         *    mkdir [-m mode] dir
+         *
+         * We change the user's umask and then restore it,
+         * instead of doing chmod's.
+         */
+        oumask = setUmask(0)
+        _ = setUmask(oumask & ~0o300)
+        first = false
+      }
+      if last { _ = setUmask(oumask) }
+      let failure = makeDirectoryNode(pth, last ? omode : 0o777)
+      if failure != 0 {
+        if failure == EEXIST_CODE || failure == EISDIR_CODE {
+          switch lookupDirectory(pth) {
+            case .failed(let e):
+              warnc(e, pth)
+              retval = 0
+            case .other:
+              warnc(last ? EEXIST_CODE : ENOTDIR_CODE, pth)
+              retval = 0
+            case .directory:
+              if last { retval = 2 }
           }
-          if last {
-            retval = 2
-          }
+          if retval == 0 { break }
         } else {
-          warnx(pth)
+          warnc(failure, pth)
           retval = 0
           break
         }
-      } else if verbose {
+      } else if options.vflag {
         print(pth)
       }
+      i += 1
     }
-    Darwin.umask(oumask);
+    if !first && !last { _ = setUmask(oumask) }
     return retval
   }
 

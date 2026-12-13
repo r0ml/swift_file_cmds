@@ -33,9 +33,9 @@
  */
 
 import CMigration
-import Darwin
 
-let BASEMODE = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH
+/// Read and write for everybody.
+let BASEMODE : FifoMode = 0o666
 
 @main struct mkfifo : ShellCommand {
 
@@ -69,50 +69,34 @@ let BASEMODE = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH
   }
 
   func runCommand() async throws(CmdErr) {
-    let unix2003compat = true // COMPAT_MODE("bin/mkfifo", "Unix2003");
-
-    var fifomode : UInt16 = 0
+    var fifomode : FifoMode = 0
     /* The default mode is the value of the bitwise inclusive or of
      S_IRUSR, S_IWUSR, S_IRGRP, S_IWGRP, S_IROTH, and S_IWOTH
      modified by the file creation mask */
 
-//    if (!unix2003compat) {
-//      fifomode = BASEMODE & ~umask(0)
-//    }
-
     if options.f_mode {
-      // #ifndef __APPLE__
-      // 		umask(0);
-      // #endif
-      errno = 0;
-
-      guard let modep = setmode(options.modestr) else {
-        if (errno != 0) {
-          err(1, "setmode")
+      let compiled = ModeChange.compile(options.modestr)
+      guard let change = compiled.change else {
+        if compiled.error != 0 {
+          warnc(compiled.error, "setmode")
+          exit(1)
         }
         errx(1, "invalid file mode: \(options.modestr)")
       }
 
-      fifomode = getmode(modep, BASEMODE)
-      //#ifndef __APPLE__
-      //	} else {
-      //		fifomode = BASEMODE;
-      //#endif
+      fifomode = change.apply(to: BASEMODE)
     }
 
-    // #ifdef __APPLE__
-    if (unix2003compat) {
-      let maskbits = umask(0);	/* now must disable umask so -m mode won't be masked again */
-      if (!options.f_mode) {
-        fifomode = BASEMODE & ~maskbits;
-      }
+    let maskbits = clearUmask()	/* now must disable umask so -m mode won't be masked again */
+    if !options.f_mode {
+      fifomode = BASEMODE & ~maskbits
     }
-    // #endif
 
-    var exitval : Int32 = 0
+    var exitval = 0
     for argv in options.args {
-      if (Darwin.mkfifo(argv, fifomode) < 0) {
-        warn(argv)
+      let failure = createFIFO(argv, fifomode)
+      if failure != 0 {
+        warnc(failure, argv)
         exitval = 1
       }
     }

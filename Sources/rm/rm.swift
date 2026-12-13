@@ -33,30 +33,28 @@
  */
 
 import CMigration
-import Atomics
-import Darwin
+import Synchronization
 
-// #ifndef AT_REMOVEDIR_DATALESS
-
-let AT_REMOVEDIR_DATALESS = Int32(0x0100)  /* Remove a dataless directory without materializing first */
-
-//#endif
-/*
- #else
-#define COMPAT_MODE(func, mode) 1
-#endif
-*/
+// FIXME: the C rm removes a directory with unlinkat(AT_REMOVEDIR_DATALESS), so that a dataless directory isn't
+// materialized first; CMigration's removeDirectory() is a plain rmdir(2).
 
 /*
 static int dflag, eval, fflag, iflag, Pflag, vflag, Wflag, stdin_ok;
 static int rflag, Iflag, xflag;
 static uid_t uid;
  */
-let info = ManagedAtomic<Bool>(false)
+/// Set by SIGINFO (control-T): the next file removed is reported.
+let info = Mutex<Bool>(false)
 let unix2003 = true
 
-// from /usr/include/removefile.h
-let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
+/// Whether SIGINFO has been seen since the last time (and forgets it).
+func takeInfo() -> Bool {
+  info.withLock { value in
+    let was = value
+    value = false
+    return was
+  }
+}
 
 /*
  * rm --
@@ -127,7 +125,7 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
      }
      */
     var options = CommandOptions()
-    options.uid = geteuid();
+    options.uid = UserID.effective.rawValue
 
     let go = BSDGetopt("dfiIPRrvWx")
     do throws(CmdErr) {
@@ -176,13 +174,14 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
       options.ieval = 1
     }
     options.args = k
+    let beforeSlash = options.args.count
     checkslash(&options.args)
-    if options.args.isEmpty {
-      if !options.fflag {
-        throw CmdErr(64)
-      }
-    } else {
-      options.stdin_ok = isatty(STDIN_FILENO) != 0
+    if options.args.count != beforeSlash {
+      options.ieval = 1
+    }
+    // (what is left may be nothing, when everything given was "." or ".." -- that's not a usage error)
+    if !options.args.isEmpty {
+      options.stdin_ok = FileDescriptor.standardInput.isTerminal
     }
 
     return options
@@ -191,13 +190,14 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
   func runCommand() async throws(CmdErr) {
     var eval : Int32 = options.ieval
 
-    if options.args.isEmpty {
-      if options.fflag {
-        return
+    // Record each SIGINFO (control-T) so the next file removed can be reported.
+    let watcher = Task {
+      for await _ in Signal.information.notifications() {
+        info.withLock { $0 = true }
       }
     }
+    defer { watcher.cancel() }
 
-    signal(SIGINFO, siginfo)
     if !options.args.isEmpty {
 
       if options.Iflag {
@@ -206,16 +206,16 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
         }
       }
       if options.rflag {
-        rm_tree(options.args)
+        rm_tree(options.args, &eval)
       } else {
         rm_file(options.args, &eval)
       }
     }
 
-    exit(eval)
+    exit(Int(eval))
   }
 
-  func rm_tree(_ args : [String]) {
+  func rm_tree(_ args : [String], _ eval : inout Int32) {
     /*	FTS *fts;
      FTSENT *p;
      int needstat;
@@ -245,17 +245,17 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
     if options.xflag {
       flags.insert(.XDEV)
     }
-    guard let fts = try? FTSWalker(path: options.args, options: flags, sort: nil) else {
-      if options.fflag && errno == ENOENT {
+    let fts : FTSWalker
+    do {
+      fts = try FTSWalker(path: options.args, options: flags, sort: nil)
+    } catch {
+      if options.fflag && error.code == ENOENT {
         return
       }
       err(1, "fts_open")
     }
 
-    var eval : Int32 = 0
-
     for var p in fts {
-      //	while ((void)(errno = 0), (p = fts_read(fts)) != NULL) {
 
       let pstat = p.statp
 
@@ -297,11 +297,13 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
                    (pstat.flags.contains(.userAppend) ||
                     pstat.flags.contains(.userImmutable)) &&
                    !(pstat.flags.contains(.systemAppend) ||
-                     pstat.flags.contains(.systemImmutable)) &&
-                   lchflags(p.accpath,
-                            pstat.flags.subtracting([.userAppend, .userImmutable]).rawValue) < 0) {
-            warn(p.path)
-            eval = 1
+                     pstat.flags.contains(.systemImmutable))) {
+            do {
+              try FilePath(p.accpath).setFlags(pstat.flags.subtracting([.userAppend, .userImmutable]))
+            } catch {
+              warnc(error.code, p.path)
+              eval = 1
+            }
           }
           continue
         case .DP:
@@ -323,16 +325,20 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
           }
       }
 
-      var rval : Int32 = 0
+      let target = FilePath(p.accpath)
+      var failure : POSIXErrno? = nil
       if (options.uid == 0 &&
           (p.statp.flags.contains(.userAppend) ||
            p.statp.flags.contains(.userImmutable)) &&
           !(p.statp.flags.contains(.systemAppend) ||
             p.statp.flags.contains(.systemImmutable))) {
-        rval = lchflags(p.accpath,
-                        p.statp.flags.subtracting([.userAppend, .userImmutable]).rawValue)
+        do {
+          try target.setFlags(p.statp.flags.subtracting([.userAppend, .userImmutable]))
+        } catch {
+          failure = error
+        }
       }
-      if (rval == 0) {
+      if failure == nil {
         /*
          * If we can't read or search the directory, may still be
          * able to remove it.  Don't print out the un{read,search}able
@@ -340,50 +346,30 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
          */
         switch (p.info) {
           case .DP, .DNR:
-            // #if __APPLE__
-            rval = unlinkat(AT_FDCWD, p.accpath, AT_REMOVEDIR_DATALESS);
-            if (rval == -1 && errno == EINVAL) {
-              /*
-               * Kernel rejected AT_REMOVEDIR_DATALESS?
-               * I guess we fall back on the painful
-               * route (but it's better than failing).
-               */
-              rval = rmdir(p.accpath)
+            do {
+              try target.removeDirectory()
+            } catch {
+              failure = error
             }
-            // #else
-            // 				rval = rmdir(p->fts_accpath);
-            // #endif
-            if (rval == 0 || (options.fflag && errno == ENOENT)) {
-              if (rval == 0 && options.vflag) {
-                print(p.path)
-              }
-              if (rval == 0 && info.load(ordering: .relaxed)) {
-                info.store(false, ordering: .relaxed)
-                print(p.path)
+            if failure == nil || (options.fflag && failure?.code == ENOENT) {
+              if failure == nil {
+                reportRemoved(p.path)
               }
               continue
             }
 
-            if (rval == -1) {
-              if (errno == ENOTEMPTY && p.errno.code == EACCES) {
-                /*
-                 * If we reach this point, it means that we either failed to
-                 * list the dir entities, or FTS failed to chdir to a child directory.
-                 * Anyway, this case should be EACCES.
-                 */
-                errno = EACCES;
-              }
+            if failure?.code == ENOTEMPTY && p.errno.code == EACCES {
+              /*
+               * If we reach this point, it means that we either failed to
+               * list the dir entities, or FTS failed to chdir to a child directory.
+               * Anyway, this case should be EACCES.
+               */
+              failure = POSIXErrno(EACCES)
             }
           case .W:
-            rval = undelete(p.accpath);
-            if (rval == 0 && (options.fflag && errno == ENOENT)) {
-              if options.vflag {
-                print(p.path)
-              }
-              if info.load(ordering: .relaxed) {
-                info.store(false, ordering: .relaxed)
-                print(p.path)
-              }
+            failure = undelete(p.accpath)
+            if failure == nil || (options.fflag && failure?.code == ENOENT) {
+              reportRemoved(p.path)
               continue
             }
           case .NS:
@@ -399,72 +385,73 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
           case .F, .NSOK:
             fallthrough
           default:
-            // #ifdef __APPLE__
             if options.Pflag {
-              if 0 != removefile(p.accpath, nil, Int32(REMOVEFILE_SECURE_7_PASS)) { /* overwrites and unlinks */
+              failure = secureRemove(p.accpath) /* overwrites and unlinks */
+              if failure != nil {
                 eval = 1
-                rval = 1
               }
             } else {
-              rval = unlink(p.accpath);
-            }
-            // #else  /* !__APPLE_ */
-            // 				rval = unlink(p->fts_accpath);
-            // #endif	/* __APPLE__ */
-            if (rval == 0 || (options.fflag && errno == ENOENT)) {
-              if (rval == 0 && options.vflag) {
-                print(p.path)
+              do {
+                try target.removeFile()
+              } catch {
+                failure = error
               }
-              if rval == 0 && info.load(ordering: .relaxed) {
-                info.store(false, ordering: .relaxed)
-                print(p.path)
+            }
+            if failure == nil || (options.fflag && failure?.code == ENOENT) {
+              if failure == nil {
+                reportRemoved(p.path)
               }
               continue
             }
         }
       }
-      warn(p.path)
+      warnc(failure?.code ?? 0, p.path)
       eval = 1
     }
-    if !options.fflag && errno != 0 {
-      err(1, "fts_read")
+    // FIXME: the C rm ends with `if (!fflag && errno != 0) err(1, "fts_read")`; FTSWalker doesn't report
+    // an error at the end of the walk.
+  }
+
+  /// Says that `path` has been removed, if -v asked for that or SIGINFO was received.
+  func reportRemoved(_ path : String) {
+    if options.vflag {
+      print(path)
+    }
+    if takeInfo() {
+      print(path)
     }
   }
 
   func rm_file(_ args : [String], _ eval : inout Int32 ) {
     //	struct stat sb;
-    var rval : Int32 = 0
-    //	char *f;
-
     /*
      * Remove a file.  POSIX 1003.2 states that, by default, attempting
      * to remove a directory is an error, so must always stat the file.
      */
     for f in args {
       /* Assume if can't stat the file, can't unlink it. */
-      let sb = try? FilePath(f).stat(followTargetSymlink: false)
-      var wtyp = FileType(rawValue: 0)
-      var wperm = FilePermissions()
-      if sb == nil {
-        if options.Wflag {
-          wtyp = .whiteout
-          wperm.insert([.ownerWrite, .ownerRead])
-        } else {
-          if (!options.fflag || errno != ENOENT) {
-            warn(f)
-            eval = 1
-          }
-          continue;
-        }
-      } else {
-        wtyp = sb!.type
-        wperm = sb!.permissions
+      var sb : Stat? = nil
+      var statError : Int32 = 0
+      do throws(Errno) {
+        sb = try FilePath(f).stat(followTargetSymlink: false)
+      } catch {
+        statError = error.rawValue
       }
-
-      if options.Wflag {
-        let z = strerror(EEXIST)!
-        warnx("\(f): \(z)")
-        eval = 1
+      var wtyp = FileType(rawValue: 0)
+      if let sb {
+        wtyp = sb.type
+        if options.Wflag {
+          warnc(EEXIST, f)
+          eval = 1
+          continue
+        }
+      } else if options.Wflag {
+        wtyp = .whiteout
+      } else {
+        if (!options.fflag || statError != ENOENT) {
+          warnc(statError, f)
+          eval = 1
+        }
         continue
       }
 
@@ -474,65 +461,63 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
         continue
       }
 
-        // if wtyp != .whiteOut, sb won't be nil
+      // if wtyp != .whiteout, sb won't be nil
       if (!options.fflag && wtyp != .whiteout && !check(f, f, sb!)) {
         continue
       }
-      rval = 0
+      var failure : POSIXErrno? = nil
+      let path = FilePath(f)
       if (options.uid == 0 && wtyp != .whiteout &&
           (sb!.flags.contains(.userAppend) ||
            sb!.flags.contains(.userImmutable)) &&
           !(sb!.flags.containsAny(of: [.systemAppend, .systemImmutable]))) {
-        rval = lchflags(f, sb!.flags.subtracting([.userAppend, .userImmutable, .systemAppend, .systemImmutable]).rawValue)
+        do {
+          try path.setFlags(sb!.flags.subtracting([.userAppend, .userImmutable, .systemAppend, .systemImmutable]))
+        } catch {
+          failure = error
+        }
       }
-      if (rval == 0) {
+      if failure == nil {
         if (wtyp == .whiteout) {
-          rval = undelete(f)
+          failure = undelete(f)
         }
         else if wtyp == .directory {
-          rval = rmdir(f)
-        }
-        else {
-          // #ifdef __APPLE__
-          if options.Pflag {
-            if 0 != removefile(f, nil, Int32(REMOVEFILE_SECURE_7_PASS)) { /* overwrites and unlinks */
-              eval = 1
-              rval = 1
-            }
-          } else {
-            rval = unlink(f)
+          do {
+            try path.removeDirectory()
+          } catch {
+            failure = error
           }
-          // #else  /* !__APPLE__ */
-          //				rval = unlink(f);
-          // #endif	/* __APPLE__ */
+        }
+        else if options.Pflag {
+          failure = secureRemove(f) /* overwrites and unlinks */
+          if failure != nil {
+            eval = 1
+          }
+        } else {
+          do {
+            try path.removeFile()
+          } catch {
+            failure = error
+          }
         }
       }
-      if (rval != 0 && (!options.fflag || errno != ENOENT)) {
-        warn(f)
-        eval = 1
-      }
-      if (options.vflag && rval == 0) {
-        print(f)
-      }
-      if (info.load(ordering: .relaxed) && rval == 0) {
-        info.store(false, ordering: .relaxed)
-        print(f)
+      if let failure {
+        if !options.fflag || failure.code != ENOENT {
+          warnc(failure.code, f)
+          eval = 1
+        }
+      } else {
+        reportRemoved(f)
       }
     }
   }
 
   func yes_or_no() -> Bool {
-    let lin = readLine()
-
-    var buf = [UInt8](repeating: 0, count: 2)
-    buf[1] = 0
-    if let z = lin?.first?.utf8.first {
-      /* only care about the first character */
-      buf[0] = z
-      return Darwin.rpmatch(&buf) == 1
+    /* only care about the first character */
+    guard let first = readLine()?.first else {
+      return false
     }
-    return false
-
+    return rpmatch(String(first)) == .yes
   }
 
   func checkdir(_ path : String) -> Bool {
@@ -560,7 +545,7 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
        * first because we may not have stat'ed the file.
        */
       if (!options.stdin_ok || sp.type == .symbolicLink ||
-          (access(name, W_OK) == 0 &&
+          (isWritable(name) &&
            !(sp.flags.contains(.systemAppend) || sp.flags.contains(.systemImmutable)) &&
            (!(sp.flags.contains(.userAppend) || sp.flags.contains(.userImmutable)) || options.uid == 0))) {
         return true
@@ -570,16 +555,18 @@ let REMOVEFILE_SECURE_7_PASS = (1 << 2)        // 7 pass DoD algorithm
       guard let flagsp = fflagstostr(sp.flags) else {
         err(1, "fflagstostr")
       }
-      let u = user_from_uid( UInt32(sp.userID.rawValue), 0)!
-      let g = group_from_gid( UInt32(sp.groupID.rawValue), 0)!
+      // (as user_from_uid and group_from_gid do, a number stands in for a name that isn't there)
+      let u = getPasswd(of: Int(sp.userID.rawValue))?.name ?? String(sp.userID.rawValue)
+      let g = getGroupEntry(of: Int(sp.groupID.rawValue))?.name ?? String(sp.groupID.rawValue)
 
-      print("override \(modep.dropFirst())\(modep.last == " " ? "" : " ")\(u)/\(g) \(flagsp)\(flagsp.isEmpty ? " " : "")for \(path)? ")
+      print("override \(modep.dropFirst())\(modep.last == " " ? "" : " ")\(u)/\(g) \(flagsp)\(flagsp.isEmpty ? "" : " ")for \(path)? ", terminator: "", to: &stderr)
     }
     return yes_or_no();
   }
 
+  /// "/" (or any number of slashes) may not be removed.
   func checkslash(_ argv : inout [String]) {
-    let z = argv.filter { $0 != "/" }
+    let z = argv.filter { !$0.allSatisfy { $0 == "/" } }
     if z.count < argv.count {
       warnx("\"/\" may not be removed");
     }
@@ -661,14 +648,3 @@ usage: rm [-f | -i] [-dIPRrvWx] file ...
        unlink [--] file
 """
 }
-
-func siginfo(_ sig : Int32) {
-  info.store(true, ordering: .relaxed)
-}
-
-// FIXME: this is rated as "liable to fail in the future"
-// the fix is to port the apple-oss-distributions "removefile" project to Swift
-@_silgen_name("removefile")
-func removefile(_ path: UnsafePointer<CChar>!,
-                _ state: UnsafeMutableRawPointer!,
-                _ flags: Int32) -> Int32

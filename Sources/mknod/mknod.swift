@@ -33,7 +33,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct mknod : ShellCommand {
 
@@ -41,24 +40,16 @@ import Darwin
 
   struct CommandOptions {
     var name : String = ""
-    //    char	*name, *p;
-    var modes : UnsafeMutableRawPointer?
-    var ft = FileType(rawValue: 0)
-    var mode = FilePermissions()
-      //    var dev : dev_t = 0
-    //	dev_t	 dev;
+    /// The mode changes asked for with -m.
+    var modes : ModeChange?
+    /// The type of the node, and its mode (the type's bits, then the permissions: all read and write, less the umask).
+    var mode : NodeMode = 0
     var pack : pack_t!
-
-    // 	pack_t	*pack;
     var numbers : [UInt] = []
-    //	u_long	 numbers[MAXARGS];
     var fifo = false
     var hasformat = false
-    //	int	 n, ch, fifo, hasformat;
     var r_flag = 0	/* force: delete existing entry */
-    //	void	*modes = 0;
-    var uid : UInt?
-    var gid : UInt?
+    var gid : UInt32?
     var args : [String] = []
   }
 
@@ -78,7 +69,7 @@ import Darwin
       "isc" :     pack_8_8,
       "linux" :   pack_8_8,
       "native" :  pack_native,
-      //    "netbsd" :  pack_netbsd,
+      "netbsd" :  pack_netbsd,
       "osf1" :    pack_12_20,
       "sco" :     pack_8_8,
       "solaris" : pack_14_18,
@@ -104,31 +95,31 @@ import Darwin
         case "F":
           guard let pack = packers[v] else {
             errx(1, "invalid format: \(v)")
- //           return options
           }
           options.pack = pack
           options.hasformat = true
         case "g":
           if v.first == "#" {
-            if let gid = UInt(v.dropFirst()) {
-              options.gid = gid
+            let (gid, whole) = strtol10(String(v.dropFirst()))
+            if whole {
+              options.gid = UInt32(truncatingIfNeeded: gid)
               break
             }
           }
-          if let gid = gid_name(v) {
-            options.gid = gid
+          if let g = getGroupEntry(for: v) {
+            options.gid = UInt32(truncatingIfNeeded: g.groupId)
             break
           }
-          if let gid = UInt(v) {
-            options.gid = gid
-            break;
+          let (gid, whole) = strtol10(v)
+          if whole {
+            options.gid = UInt32(truncatingIfNeeded: gid)
+            break
           }
           errx(1, "\(v): invalid group name")
 
         case "m":
-          guard let m = setmode(v) else {
+          guard let m = ModeChange(v) else {
             err(1, "Cannot set file mode `\(v)'")
- //           return options
           }
           options.modes = m
         case "?":
@@ -145,23 +136,20 @@ import Darwin
 
     options.name = options.args.removeFirst()
 
-    let mode = umask(0)
-    umask(mode)
-
-    options.ft = FileType(rawValue: mode)
-    options.mode = FilePermissions(rawValue: mode)
+    // (all read and write, less the umask)
+    options.mode = 0o666 & ~currentUmask()
 
     let tt = options.args.removeFirst()
-    switch tt.count == 1 ? tt.first! : "-" {
+    switch tt {
       case "c":
-        options.ft = .characterSpecial
+        options.mode |= modeCharacterDevice
       case "b":
-        options.ft = .blockSpecial
+        options.mode |= modeBlockDevice
       case "p":
         if options.hasformat {
           errx(1, "format is meaningless for fifos")
         }
-        options.ft = .fifo
+        options.mode |= modeFIFO
         options.fifo = true
       default:
         errx(1, "node type must be 'b', 'c' or 'p'.")
@@ -179,7 +167,7 @@ import Darwin
 
     var numbers = [UInt]()
     for v in options.args {
-      if let n = UInt(v) {
+      if let n = strtoul0(v) {
         numbers.append(n)
       } else {
         errx(1, "invalid number: \(v)")
@@ -190,64 +178,63 @@ import Darwin
   }
 
   func runCommand() throws(CmdErr) {
-    var rval : Int32 = 0
-    var dev = DeviceID(0)
+    var dev : UInt32 = 0
 
     switch options.numbers.count {
       case 0:
-        dev = DeviceID(0);
+        dev = 0
       case 1:
-        dev = DeviceID(Int32(options.numbers[0]))
+        dev = UInt32(truncatingIfNeeded: options.numbers[0])
       default:
         do {
-          try dev = DeviceID(Int32(options.pack(options.numbers)))
+          dev = UInt32(truncatingIfNeeded: try options.pack(options.numbers))
         } catch(let e) {
           throw CmdErr(1, e.rawValue)
         }
     }
 
-    var mode = options.mode.rawValue | options.ft.rawValue
+    var mode = options.mode
     if let m = options.modes {
-      mode = getmode(m, options.mode.rawValue)
+      mode = m.apply(to: mode)
     }
-    umask(0)
+    setUmask(0)
 
-    let ftt = FileType(rawValue: mode)
-    var stt = FileType(rawValue: 0)
-    var sm = FilePermissions()
-
-    rval = options.fifo ? mkfifo(options.name, mode) : Darwin.mknod(options.name, mode, dev.rawValue )
-    if rval < 0 && errno == EEXIST && options.r_flag != 0 {
-      if let sb = try? FilePath(options.name).stat(followTargetSymlink: false),
-         options.fifo || sb.specialDeviceID == dev {
-        stt = sb.type
-        sm = sb.permissions
+    var failure = options.fifo ? createFIFO(options.name, mode) : createNode(options.name, mode, dev)
+    if failure != 0 && failure == EEXIST && options.r_flag != 0 {
+      // what is there now: its mode, or 0 if it isn't the same kind of node
+      var current : NodeMode = 0
+      if let sb = lookupNode(options.name), options.fifo || sb.device == dev {
+        current = sb.mode
       }
 
-      if stt == ftt {
+      if current & modeTypeMask == mode & modeTypeMask {
         if options.r_flag == 1 {
           /* Ignore permissions and user/group */
           return
         }
-        if sm != FilePermissions(rawValue: mode) {
-          rval = chmod(options.name, mode)
+        if current != mode {
+          failure = changeMode(options.name, mode)
         }
         else {
-          rval = 0
+          failure = 0
         }
       } else {
-        unlink(options.name)
-        rval = options.fifo ? mkfifo(options.name, mode) : Darwin.mknod(options.name, mode, dev.rawValue )
+        try? FilePath(options.name).removeFile()
+        failure = options.fifo ? createFIFO(options.name, mode) : createNode(options.name, mode, dev)
       }
     }
-    if rval < 0 {
-      err(1, options.name)
+    if failure != 0 {
+      warnc(failure, options.name)
+      exit(1)
     }
-    if (options.uid != nil) || (options.gid != nil) && chown(options.name, uid_t(options.uid ?? 0xffffffff), gid_t(options.gid ?? 0xffffffff) ) == -1 {
-      /* XXX Should we unlink the files here? */
-      warn("\(options.name): uid/gid not changed")
+    if let gid = options.gid {
+      do {
+        try FilePath(options.name).setOwner(user: nil, group: GroupID(gid), followTargetSymlink: true)
+      } catch {
+        /* XXX Should we unlink the files here? */
+        warnc(error.code, "\(options.name): uid/gid not changed")
+      }
     }
-
   }
 
   var usage = """
@@ -258,11 +245,73 @@ usage: mknod [-rR] [-F format] [-m mode] [-g group]
                    | name p ]
 """
 
-  func gid_name( _ name : String) -> UInt? {
-    guard let g = getgrnam(name) else {
-      return nil
+  /// `strtoul(s, &p, 0)` with the check `*p == 0 && errno == 0`: the whole of the string is a number (optionally signed,
+  /// decimal, octal with a leading 0, or hexadecimal with a leading 0x) that fits; a minus sign wraps the number around.
+  func strtoul0(_ s : String) -> UInt? {
+    let bytes = Array(s.utf8)
+    var i = 0
+    while i < bytes.count && [0x20, 0x09, 0x0a, 0x0b, 0x0c, 0x0d].contains(bytes[i]) { i += 1 }
+    var negative = false
+    if i < bytes.count && (bytes[i] == UInt8(ascii: "-") || bytes[i] == UInt8(ascii: "+")) {
+      negative = bytes[i] == UInt8(ascii: "-")
+      i += 1
     }
-    return UInt(g.pointee.gr_gid)
+    func digit(_ c : UInt8) -> UInt? {
+      switch c {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return UInt(c - UInt8(ascii: "0"))
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return UInt(c - UInt8(ascii: "a")) + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return UInt(c - UInt8(ascii: "A")) + 10
+        default: return nil
+      }
+    }
+    var base : UInt = 10
+    if i < bytes.count && bytes[i] == UInt8(ascii: "0") {
+      if i + 2 < bytes.count && (bytes[i + 1] == UInt8(ascii: "x") || bytes[i + 1] == UInt8(ascii: "X")) && digit(bytes[i + 2]) != nil {
+        base = 16
+        i += 2
+      } else {
+        base = 8
+      }
+    }
+    var value : UInt = 0
+    var any = false
+    while i < bytes.count, let d = digit(bytes[i]), d < base {
+      let (m, o1) = value.multipliedReportingOverflow(by: base)
+      let (a, o2) = m.addingReportingOverflow(d)
+      if o1 || o2 { return nil }
+      value = a
+      any = true
+      i += 1
+    }
+    // no digits at all is an error (EINVAL), and so is anything left over
+    guard any, i == bytes.count else { return nil }
+    return negative ? 0 &- value : value
+  }
+
+  /// `strtol(s, &p, 10)` and whether the whole of the string was used (`*p == 0`).  An empty string is all used,
+  /// and is 0.
+  func strtol10(_ s : String) -> (value : Int, whole : Bool) {
+    let bytes = Array(s.utf8)
+    var i = 0
+    while i < bytes.count && [0x20, 0x09, 0x0a, 0x0b, 0x0c, 0x0d].contains(bytes[i]) { i += 1 }
+    var negative = false
+    if i < bytes.count && (bytes[i] == UInt8(ascii: "-") || bytes[i] == UInt8(ascii: "+")) {
+      negative = bytes[i] == UInt8(ascii: "-")
+      i += 1
+    }
+    var value = 0
+    let start = i
+    while i < bytes.count, bytes[i] >= UInt8(ascii: "0"), bytes[i] <= UInt8(ascii: "9") {
+      let (m, o1) = value.multipliedReportingOverflow(by: 10)
+      let (a, o2) = m.addingReportingOverflow(Int(bytes[i] - UInt8(ascii: "0")))
+      value = o1 || o2 ? Int.max : a
+      i += 1
+    }
+    if i == start {
+      // (no digits: nothing was converted, and p is back at the start)
+      return (0, bytes.isEmpty)
+    }
+    return (negative ? -value : value, i == bytes.count)
   }
 
 }

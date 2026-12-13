@@ -36,11 +36,15 @@
  */
 
 import CMigration
-import Darwin
 
 /* Exit code for a failed exec. */
 let EXEC_FAILED : Int32 = 127
 
+let _PATH_CP = "/bin/cp"
+let _PATH_RM = "/bin/rm"
+
+/// The paths are kept as the strings they were given as: `FilePath` drops a trailing "/", and the system looks
+/// the path up with it (a file with a slash after it isn't a directory, and a link to a directory with one is).
 @main struct mv : ShellCommand {
 
   let unix2003 = true
@@ -57,73 +61,66 @@ let EXEC_FAILED : Int32 = 127
   var options : CommandOptions!
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
-    /*
-     size_t baselen, len;
-     int rval;
-     char *p, *endp;
-     struct stat sb;
-     #ifdef __APPLE__
-     struct stat fsb, tsb;
-     #endif /* __APPLE__ */
-     int ch;
-     char path[PATH_MAX];
-     */
     var options = CommandOptions()
     let go = BSDGetopt("fhinv")
 
-    while let (k, _) = try go.getopt() {
-      switch k {
-        case "h":
-          options.hflg = true
-        case "i":
-          options.iflg = true
-          options.fflg = false
-          options.nflg = false
-        case "f":
-          options.fflg = true
-          options.iflg = false
-          options.nflg = false
-        case "n":
-          options.nflg = true
-          options.fflg = false
-          options.iflg = false
-        case "v":
-          options.vflg = true
-        default:
-          throw CmdErr(1)
+    do throws(CmdErr) {
+      while let (k, _) = try go.getopt() {
+        switch k {
+          case "h":
+            options.hflg = true
+          case "i":
+            options.iflg = true
+            options.fflg = false
+            options.nflg = false
+          case "f":
+            options.fflg = true
+            options.iflg = false
+            options.nflg = false
+          case "n":
+            options.nflg = true
+            options.fflg = false
+            options.iflg = false
+          case "v":
+            options.vflg = true
+          default:
+            throw CmdErr(64)
+        }
       }
+    } catch(let e) {
+      throw CmdErr(64, e.message)
     }
     options.args = go.remaining
 
     if options.args.count < 2 {
-      throw CmdErr(1)
+      throw CmdErr(64)
     }
     return options
   }
 
-  func runCommand() throws(CmdErr) {
+  func runCommand() async throws(CmdErr) {
+    let args = options.args
+    let target = args[args.count - 1]
+
     /*
      * If the stat on the target fails or the target isn't a directory,
      * try the move.  More than 2 arguments is an error in this case.
      */
-    let sb = try? FilePath(options.args.last!).stat(followTargetSymlink: true)
-    if sb == nil || sb!.type != .directory {
-//    if (stat(argv[argc - 1], &sb) || !S_ISDIR(sb.st_mode)) {
-      if options.args.count > 2 {
-        errx(1, "\(options.args.last!) is not a directory")
+    if lookup(target, followLinks: true).stat?.type != .directory {
+      if args.count > 2 {
+        errx(1, "\(target) is not a directory")
       }
-      exit( do_move( FilePath(options.args[0]), FilePath(options.args[1]) ) ? 1 : 0)
+      exit(await do_move(args[0], args[1]) ? 1 : 0)
     }
 
-    // #ifdef __APPLE__
-    let fsb = try? FilePath(options.args[0]).stat(followTargetSymlink: false)
-    let tsb = try? FilePath(options.args[1]).stat(followTargetSymlink: false)
+    let fsb = lookup(args[0], followLinks: false).stat
+    let tsb = lookup(args[1], followLinks: false).stat
 
-    if options.args.count == 2,
+    if args.count == 2,
        let fsb,
        let tsb,
        fsb.inode == tsb.inode && fsb.deviceID == tsb.deviceID,
-      fsb.generationNumber == tsb.generationNumber {
+       fsb.generationNumber == tsb.generationNumber {
       /*
        * We appear to be trying to move a directory into itself,
        * but it may be that the filesystem is case insensitive and
@@ -134,46 +131,42 @@ let EXEC_FAILED : Int32 = 127
        * error.  Note the lstat calls above (rather than stat)
        * permit the renaming of symlinks to case-variants.
        */
-
-      let p = options.args[0].split(separator: "/", omittingEmptySubsequences: true).last!
-      let q = options.args[1].split(separator: "/", omittingEmptySubsequences: true).last!
-      if p != q {
-        exit( do_move( FilePath(options.args[0]), FilePath(options.args[1]) ) ? 1 : 0)
+      if lastComponent(args[0]) != lastComponent(args[1]) {
+        exit(await do_move(args[0], args[1]) ? 1 : 0)
       }
     }
-    // #endif /* __APPLE__ */
 
     /*
      * If -h was specified, treat the target as a symlink instead of
      * directory.
      */
     if options.hflg {
-      if options.args.count > 2 {
-        throw CmdErr(1, usage)
+      if args.count > 2 {
+        // (the usage is only printed for a failure to parse the options)
+        var stderr = FileDescriptor.standardError
+        print(usage, to: &stderr)
+        exit(64)
       }
 
       if let tsb, tsb.type == .symbolicLink {
-        exit( do_move( FilePath(options.args[0]) , FilePath(options.args[1]) ) ? 1 : 0)
+        exit(await do_move(args[0], args[1]) ? 1 : 0)
       }
     }
 
     /* It's a directory, move each file into it. */
-//    if (strlen(argv[argc - 1]) > sizeof(path) - 1) {
-//      errx(1, "%s: destination pathname too long", *argv);
-//    }
-    var path = options.args.last!
+    var path = target
     if path.last != "/" { path.append("/") }
     var rval : Int32 = 0
-    for argv in options.args.dropLast() {
+    for argv in args.dropLast() {
       /*
        * Find the last component of the source pathname.  It
        * may have trailing slashes.
        */
       var p = argv
       while p.last == "/" { p.removeLast() }
-      p = String(p.split(separator: "/").last!)
+      p = String(p.split(separator: "/", omittingEmptySubsequences: true).last ?? "")
 
-      if (path.count + p.count) >= PATH_MAX {
+      if (path.utf8.count + p.utf8.count) >= PATH_MAX_LENGTH {
         warnx("\(argv): destination pathname too long")
         rval = 1
       } else {
@@ -184,50 +177,50 @@ let EXEC_FAILED : Int32 = 127
            * same file, and produce an error * (like on Sun) that
            * conformance test 66 in mv.ex expects.
            */
-          if let fsb = try? FilePath(argv).stat(followTargetSymlink: true),
-             let tsb = try? FilePath(newp).stat(followTargetSymlink: true),
+          if let fsb = lookup(argv, followLinks: true).stat,
+             let tsb = lookup(newp, followLinks: true).stat,
              fsb.inode == tsb.inode && fsb.deviceID == tsb.deviceID && fsb.generationNumber == tsb.generationNumber {
             var stderr = FileDescriptor.standardError
             print("mv: \(argv) and \(newp) are identical", to: &stderr)
             rval = 2 /* Like the Sun */
           } else {
-            if (do_move(FilePath(argv), FilePath(newp) )) {
+            if await do_move(argv, newp) {
               rval = 1
             }
           }
         } else {
-          if (do_move(FilePath(argv), FilePath(path) )) {
-            rval = 1;
+          if await do_move(argv, path) {
+            rval = 1
           }
         }
       }
     }
-    exit(rval)
+    exit(Int(rval))
   }
 
-  func do_move(_ from : FilePath, _ to : FilePath) -> Bool {
- //   struct stat sb;
- //   int ask, ch, first;
- //   char modep[15];
- //   char resp[] = {'\0', '\0'};
+  /// The last component of a path, ignoring any trailing slashes.
+  func lastComponent(_ path : String) -> Substring {
+    path.split(separator: "/", omittingEmptySubsequences: true).last ?? ""
+  }
 
+  /// Moves `from` to `to`; returns true if that failed (after saying why).
+  func do_move(_ from : String, _ to : String) async -> Bool {
     /*
      * Check access.  If interactive and file exists, ask user if it
      * should be replaced.  Otherwise if file exists but isn't writable
      * make sure the user wants to clobber it.
      */
-    var ask = 0
+    var ask = false
 
-    if !options.fflg && 0 == Darwin.access(to.string, F_OK) {
+    if !options.fflg && lookup(to, followLinks: true).stat != nil {
 
       /* prompt only if source exist */
-      guard let _ = try? from.stat(followTargetSymlink: false) else {
-        warn(from.string)
+      guard lookup(from, followLinks: false).stat != nil else {
+        warnc(lookup(from, followLinks: false).error, from)
         return true
       }
 
       let YESNO = "(y/n [n]) "
-      ask = 0
       var stderr = FileDescriptor.standardError
       if options.nflg {
         if options.vflg {
@@ -236,26 +229,24 @@ let EXEC_FAILED : Int32 = 127
         return false
       } else if options.iflg {
         print("overwrite \(to)? \(YESNO)", terminator: "", to: &stderr)
-        ask = 1
-      } else if 0 != Darwin.access(to.string, W_OK),
-                let sb = try? to.stat(followTargetSymlink: true),
-                0 != Darwin.isatty(STDIN_FILENO) {
+        ask = true
+      } else if !isWritable(to),
+                let sb = lookup(to, followLinks: true).stat,
+                FileDescriptor.standardInput.isTerminal {
         let modep = strmode(sb.type, sb.permissions)
-        let u = Darwin.user_from_uid(sb.userID.rawValue, 0)!
-        let g = Darwin.group_from_gid(sb.groupID.rawValue, 0)!
+        // (as user_from_uid and group_from_gid do, a number stands in for a name that isn't there)
+        let u = getPasswd(of: Int(sb.userID.rawValue))?.name ?? String(sb.userID.rawValue)
+        let g = getGroupEntry(of: Int(sb.groupID.rawValue))?.name ?? String(sb.groupID.rawValue)
         print("override \(modep.dropFirst())\(modep.last == " " ? "" : " ")\(u)/\(g) for \(to)? \(YESNO)",
               terminator: "", to: &stderr)
-        ask = 1
+        ask = true
       }
-      if ask != 0 {
+      if ask {
         /* Load user specified locale */
-        setlocale(LC_MESSAGES, "");
-
-        let chx = readLine()
+        loadMessageLocale()
 
         /* only care about the first character */
-        var resp = chx?.first ?? " "
-        if Darwin.rpmatch(&resp) != 1 {
+        guard let first = readLine()?.first, rpmatch(String(first)) == .yes else {
           print("not overwritten", to: &stderr)
           return false
         }
@@ -266,29 +257,34 @@ let EXEC_FAILED : Int32 = 127
      * with EXDEV.  Therefore, copy() doesn't have to perform the checks
      * specified in the Step 3 of the POSIX mv specification.
      */
-    if 0 == rename(from.string, to.string) {
+    var renameError : Int32 = 0
+    do {
+      try posixRename(from: from, to: to)
       if options.vflg {
-        print("\(from.string) -> \(to.string)")
+        print("\(from) -> \(to)")
       }
       return false
+    } catch {
+      renameError = (error as? Errno)?.rawValue ?? EIO
     }
 
-    if (errno == EXDEV) {
+    if renameError == EXDEV {
       /*
        * If the source is a symbolic link and is on another
        * filesystem, it can be recreated at the destination.
        */
-      guard let sb = try? from.stat(followTargetSymlink: false) else {
-        warn(from.string)
+      let found = lookup(from, followLinks: false)
+      guard let sb = found.stat else {
+        warnc(found.error, from)
         return true
       }
       if sb.type != .symbolicLink {
         /* Can't mv(1) a mount point. */
-        guard let pathx = Darwin.realpath(from.string, nil) else {
-          warn("cannot resolve \(from)")
+        guard let resolved = try? FilePath(from).realpath() else {
+          warnc(errno, "cannot resolve \(from)")
           return true
         }
-        let path = String(cString: pathx)
+        let path = resolved.string
 
         if let sfs = try? FileSystemMetadata(for: path),
            path == sfs.mntonname {
@@ -297,7 +293,7 @@ let EXEC_FAILED : Int32 = 127
         }
       }
     } else {
-      warn("rename \(from) to \(to)")
+      warnc(renameError, "rename \(from) to \(to)")
       return true
     }
 
@@ -306,60 +302,41 @@ let EXEC_FAILED : Int32 = 127
      * it's a regular file, do the copy internally; otherwise, use
      * cp and rm.
      */
-    guard let sb = try? from.stat(followTargetSymlink: false) else {
-      warn(from.string);
+    let found = lookup(from, followLinks: false)
+    guard let sb = found.stat else {
+      warnc(found.error, from)
       return true
     }
-    return sb.type == .regular ? fastcopy(from, to, sb) : copy(from, to)
+    return sb.type == .regular ? fastcopy(from, to, sb) : await copy(from, to)
   }
 
-  func fastcopy(_ from : FilePath, _ to : FilePath, _ sbp : Stat) -> Bool {
-    //    struct timespec ts[2];
-    //    static u_int blen = MAXPHYS;
-    //    static char *bp = NULL;
-    //    mode_t oldmode;
-    // #ifdef __APPLE__
-    /* See rdar://problem/10819384 - implicit conversion precision loss */
-    //    ssize_t nread;
-    //    int from_fd, to_fd;
-    // #else
-    //	int nread, from_fd, to_fd;
-    // 	struct stat tsb;
-    // #endif
+  /// Copies a regular file to another file system and removes the original; returns true if that failed.
+  func fastcopy(_ from : String, _ to : String, _ sbp : Stat) -> Bool {
+    let fromPath = FilePath(from)
+    let toPath = FilePath(to)
 
-    guard let from_fd = try? FileDescriptor.open(from, .readOnly) else { //} if ((from_fd = open(from, O_RDONLY, 0)) < 0) {
+    guard let from_fd = try? FileDescriptor.open(fromPath, .readOnly) else {
       warn("fastcopy: open() failed (from): \(from)")
       return true
     }
-    /*    if (bp == NULL && (bp = malloc((size_t)blen)) == NULL) {
-     warnx("malloc(%u) failed", blen);
-     (void)close(from_fd);
-     return true
-     }
-     */
     defer { try? from_fd.close() }
 
-    var to_fd : FileDescriptor
-    while true {
+    var opened : FileDescriptor? = nil
+    while opened == nil {
       do {
-        to_fd = try FileDescriptor.open(to, .writeOnly, options: [.create, .exclusiveCreate, .truncate])
-        break
-      } catch(let e as Errno) {
-        // FIXME: how to I get the error code from FileDescriptor.open?
-        // otherwise I have to revert to using Darwin.open directly
-
-        if e.rawValue == EEXIST && unlink(to.string) == 0 {
+        opened = try FileDescriptor.open(toPath, .writeOnly, options: [.create, .exclusiveCreate, .truncate])
+      } catch {
+        let code = (error as? Errno)?.rawValue ?? EIO
+        if code == EEXIST && (try? toPath.removeFile()) != nil {
           continue
         }
-      } catch {
-        // ignored
+        warnc(code, "fastcopy: open() failed (to): \(to)")
+        return true
       }
-      warn("fastcopy: open() failed (to): \(to)")
-      return true
     }
-
-    defer { try? to_fd.close() }
-    // #ifdef __APPLE__
+    guard let to_fd = opened else { return true }
+    var to_open = true
+    defer { if to_open { try? to_fd.close() } }
 
     /*
      * Pre-allocate blocks for the destination file if it
@@ -367,61 +344,47 @@ let EXEC_FAILED : Int32 = 127
      */
     if let sfs = try? FileSystemMetadata(for: to_fd),
        sfs.fstypename == "acfs" {
-      var fst = fstore_t()
-      fst.fst_flags = 0
-      fst.fst_posmode = F_PEOFPOSMODE
-      fst.fst_offset = 0
-      fst.fst_length = off_t(sbp.size)
-      let _ = Darwin.fcntl(to_fd.rawValue, F_PREALLOCATE, &fst)
+      preallocate(to_fd, length: sbp.size)
     }
 
-    // #endif /* __APPLE__ */
-    var bp : [UInt8]?
     while true {
+      var bp : [UInt8]
       do {
-        bp = try from_fd.readUpToCount(Int(MAXPHYS))
-        if bp == nil { break }
+        bp = try from_fd.readUpToCount(MAXPHYS)
+        if bp.isEmpty { break }
       } catch {
         warn("fastcopy: read() failed: \(from)")
         return true
       }
       do {
-        try to_fd.write(bp!)
+        try to_fd.write(bp)
       } catch {
         warn("fastcopy: write() failed: \(to)")
         return true
       }
     }
 
-    // #ifdef __APPLE__
     /* XATTR can fail if to_fd has mode 000 */
-    if (fcopyfile(from_fd.rawValue, to_fd.rawValue, nil, UInt32(COPYFILE_ACL | COPYFILE_XATTR) ) < 0) {
+    if !copyACLAndExtendedAttributes(from: from_fd, to: to_fd) {
       warn("\(to): unable to move extended attributes and ACL from \(from)")
     }
-    // #endif
 
     let oldmode = sbp.permissions
     var newmode = sbp.permissions
-    if 0 != fchown(to_fd.rawValue, sbp.userID.rawValue, sbp.groupID.rawValue ) {
-      warn("\(to): set owner/group (was: \(sbp.userID.rawValue)/\(sbp.groupID.rawValue))")
+    if let e = setOwner(to_fd, user: sbp.userID, group: sbp.groupID) {
+      warnc(e.code, "\(to): set owner/group (was: \(sbp.userID.rawValue)/\(sbp.groupID.rawValue))")
       if oldmode.contains(.setUserID) || oldmode.contains(.setGroupID) {
-        warnx("\(to): owner/group changed; clearing suid/sgid (mode was \("0%03o".cFormat(oldmode.rawValue))")
+        warnx("\(to): owner/group changed; clearing suid/sgid (mode was \("0%03o".cFormat(oldmode.rawValue)))")
         newmode.remove([.setUserID, .setGroupID])
       }
     }
-    if 0 != fchmod(to_fd.rawValue, newmode.rawValue) {
-      warn("\(to): set mode (was: \("0%03o".cFormat(oldmode.rawValue))")
+    do {
+      try to_fd.setPermissions(newmode)
+    } catch {
+      warnc(error.code, "\(to): set mode (was: \("0%03o".cFormat(oldmode.rawValue)))")
     }
-    /* #ifndef __APPLE__
-     /*
-      * POSIX 1003.2c states that if _POSIX_ACL_EXTENDED is in effect
-      * for dest_file, then its ACLs shall reflect the ACLs of the
-      * source_file.
-      */
-     preserve_fd_acls(from_fd, to_fd, from, to);
-     #endif
-     */
-     try? from_fd.close()
+
+    try? from_fd.close()
     /*
      * XXX
      * NFS doesn't support chflags; ignore errors unless there's reason
@@ -429,41 +392,30 @@ let EXEC_FAILED : Int32 = 127
      * if the server supports flags and we were trying to *remove* flags
      * on a file that we copied, i.e., that we didn't create.)
      */
-    // #ifdef __APPLE__
-    if 0 != fchflags(to_fd.rawValue, sbp.flags.rawValue) {
-      if errno != ENOTSUP || !sbp.flags.isEmpty {
-        warn("\(to): set flags (was: \("0%07o".cFormat(sbp.flags.rawValue))")
+    if let e = setFlags(to_fd, sbp.flags) {
+      if e.code != ENOTSUP || !sbp.flags.isEmpty {
+        warnc(e.code, "\(to): set flags (was: \("0%07o".cFormat(sbp.flags.rawValue)))")
       }
     }
-    /*
-     #else
-     if (fstat(to_fd, &tsb) == 0) {
-     if ((sbp->st_flags  & ~UF_ARCHIVE) !=
-     (tsb.st_flags & ~UF_ARCHIVE)) {
-     if (fchflags(to_fd,
-     sbp->st_flags | (tsb.st_flags & UF_ARCHIVE)))
-     if (errno != EOPNOTSUPP ||
-     ((sbp->st_flags & ~UF_ARCHIVE) != 0))
-     warn("%s: set flags (was: 0%07o)",
-     to, sbp->st_flags);
-     }
-     } else
-     warn("%s: cannot stat", to);
-     #endif
-     */
 
-    var ts = ( sbp.st_atim, sbp.st_mtim )
-    if 0 != Darwin.futimens(to_fd.rawValue, &ts.0) {
-      warn("\(to): set times")
+    do {
+      try to_fd.setTimes(modified: .time(DateTime(sbp.st_mtim)), accessed: .time(DateTime(sbp.st_atim)))
+    } catch {
+      warnc(error.code, "\(to): set times")
     }
 
-    if Darwin.close(to_fd.rawValue) != 0 {
-      warn(to.string);
+    to_open = false
+    do {
+      try to_fd.close()
+    } catch {
+      warnc((error as? Errno)?.rawValue ?? EIO, to)
       return true
     }
 
-    if Darwin.unlink(from.string) != 0 {
-      warn("\(from): remove")
+    do {
+      try fromPath.removeFile()
+    } catch {
+      warnc(error.code, "\(from): remove")
       return true
     }
     if options.vflg {
@@ -472,86 +424,63 @@ let EXEC_FAILED : Int32 = 127
     return false
   }
 
-  func copy(_ from : FilePath, _ to : FilePath) -> Bool {
-
-    do {
-      let sb = try to.stat(followTargetSymlink: false)
+  /// Copies anything else to another file system with cp(1), and removes the original with rm(1); returns true if
+  /// either failed.
+  func copy(_ from : String, _ to : String) async -> Bool {
+    let found = lookup(to, followLinks: false)
+    if let sb = found.stat {
       /* Destination path exists. */
       if sb.type == .directory {
-        if Darwin.rmdir(to.string) != 0 {
-          warn("rmdir \(to.string)")
+        do {
+          try FilePath(to).removeDirectory()
+        } catch {
+          warnc(error.code, "rmdir \(to)")
           return true
         }
       } else {
-        if Darwin.unlink(to.string) != 0 {
-          warn("unlink \(to.string)")
+        do {
+          try FilePath(to).removeFile()
+        } catch {
+          warnc(error.code, "unlink \(to)")
           return true
         }
       }
-    } catch(let e) {
-      if (e.rawValue != ENOENT) {
-        warn(to.string)
-        return true
-      }
+    } else if found.error != ENOENT {
+      warnc(found.error, to)
+      return true
     }
-
-    //FIXME: UGLY UGLY UGLY -- forks a call to CP
-    fatalError()
 
     // FIXME: figure out a better way to do this using the 'cp' code directly
-    /*
-    let _PATH_CP = "/bin/cp"
-
     /* Copy source to destination. */
-    if (!(pid = fork())) {
-      execl(_PATH_CP, "mv", vflg ? "-PRpv" : "-PRp", "--", from, to,
-            (char *)NULL);
-      _exit(EXEC_FAILED);
-    }
-    if (waitpid(pid, &status, 0) == -1) {
-      warn("\(_PATH_CP) \(from) \(to): waitpid")
+    if await runTool(_PATH_CP, options.vflg ? ["mv", "-PRpv", "--", from, to] : ["mv", "-PRp", "--", from, to],
+                     described: "\(_PATH_CP) \(from) \(to)") {
       return true
-    }
-    if (!WIFEXITED(status)) {
-      warnx("\(_PATH_CP) \(from) \(to): did not terminate normally")
-      return true
-    }
-    switch (WEXITSTATUS(status)) {
-      case 0:
-        break;
-      case EXEC_FAILED:
-        warnx("\(_PATH_CP) \(from) \(to): exec failed")
-        return true
-      default:
-        warnx("\(_PATH_CP) \(from) \(to): terminated with \(WEXITSTATUS(status)) (non-zero) status")
-        return true
     }
 
     /* Delete the source. */
-    if (!(pid = fork())) {
-      execl(_PATH_RM, "mv", "-rf", "--", from, (char *)NULL);
-      _exit(EXEC_FAILED);
-    }
-    if (waitpid(pid, &status, 0) == -1) {
-      warn("\(_PATH_RM) \(from): waitpid")
+    return await runTool(_PATH_RM, ["mv", "-rf", "--", from], described: "\(_PATH_RM) \(from)")
+  }
+
+  /// Runs cp or rm, as the C mv does with fork and exec; returns true if it failed (after saying why).
+  func runTool(_ tool : String, _ argv : [String], described : String) async -> Bool {
+    let status : Int32
+    do {
+      let po = try await DarwinProcess().run(tool, args: Array(argv.dropFirst()),
+                                             output: (FileDescriptor.standardOutput, FileDescriptor.standardError))
+      status = Int32(po.code)
+    } catch {
+      warnx("\(described): exec failed")
       return true
     }
-    if (!WIFEXITED(status)) {
-      warnx("\(_PATH_RM) \(from): did not terminate normally")
-      return true
-    }
-    switch (WEXITSTATUS(status)) {
+    switch status {
       case 0:
-        break;
+        return false
       case EXEC_FAILED:
-        warnx("\(_PATH_RM) \(from): exec failed")
-        return true
+        warnx("\(described): exec failed")
       default:
-        warnx("\(_PATH_RM) \(from): terminated with \(WEXITSTATUS(status)) (non-zero) status")
-        return true
+        warnx("\(described): terminated with \(status) (non-zero) status")
     }
-    return false
-     */
+    return true
   }
 
   var usage = """

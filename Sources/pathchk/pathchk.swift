@@ -38,7 +38,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct pathchk : ShellCommand {
 
@@ -78,107 +77,121 @@ import Darwin
       }
     }
 
-    exit(rval);
+    exit(Int(rval))
   }
 
   var usage = "usage: pathchk [-Pp] pathname ..."
 
 
+  /// Checks one pathname, as the C pathchk does: byte by byte, a component at a time.
+  /// - Returns: true if there is something wrong with it (after saying what).
   func check(_ path : String) -> Bool {
-    //	struct stat sb;
-    //	long complen, namemax, pathmax, svnamemax;
-    //	int last;
-    //	char *end, *p, *pathd;
+    let pathd = Array(path.utf8)
+    let slash = UInt8(ascii: "/")
+    let dash = UInt8(ascii: "-")
 
-    let pathd = path
-    let p = pathd
-
-    if options.Pflag && p.isEmpty {
-      warnx(": empty pathname")
+    if options.Pflag && pathd.isEmpty {
+      warnx("\(path): empty pathname")
       return true
     }
 
-    if (options.Pflag || options.pflag) && (p.hasPrefix("-") || p.firstMatch(of: /\/-/) != nil) {
-      warn("\(path): contains a component starting with '-'");
+    // *p == '-' || strstr(p, "/-") != NULL
+    if (options.Pflag || options.pflag) &&
+        (pathd.first == dash || zip(pathd, pathd.dropFirst()).contains { $0 == slash && $1 == dash }) {
+      warnx("\(path): contains a component starting with '-'")
       return true
     }
 
-    var namemax = Int(_POSIX_NAME_MAX)
+    var namemax : Int
     if !options.pflag {
-      errno = 0
-      namemax = pathconf(p.hasPrefix("/") ? "/" : ".", Int32(_PC_NAME_MAX))
-      if namemax == -1 && errno != 0 {
-        namemax = Int(NAME_MAX)
-      }
+      // (an error means "use the system's limit"; -1 means there is none)
+      namemax = pathConfiguration(pathd.first == slash ? "/" : ".", .nameMax) ?? NAME_MAX_DEFAULT
+    } else {
+      namemax = POSIX_NAME_MAX
     }
 
-    let k = FilePath(path).components
-    var j = [String]()
-    for p in k {
-//      p += strspn(p, "/");
-//      complen = strcspn(p, "/")
-//      end = p + complen;
-//      last = *end == '\0';
-//      *end = '\0';
+    let pieces = pathPieces(pathd)
+    for (index, piece) in pieces.enumerated() {
+      let complen = piece.name.utf8.count  // (bytes, as strcspn counts them)
+      let component = piece.name
+      let soFar = piece.throughComponent
 
-      if (namemax != -1 && p.string.count > namemax) {
-        warn("\(path): \(p): component too long (limit \(namemax)")
+      if namemax != -1 && complen > namemax {
+        warnx("\(path): \(component): component too long (limit \(namemax))")
         return true
       }
 
-      j.append(p.string)
       if !options.pflag {
-        do {
-          let _ = try FilePath(String(j.joined(separator: "/"))).stat()
-        } catch(let e) {
-          if e.rawValue != ENOENT {
-            warn("\(path): \(j)")
-            return true
-          }
+        if let code = lookupError(soFar), code != ENOENT {
+          // (C: %.*s with the length strlen(pathd) - complen - 1; a negative length means all of it)
+          let n = soFar.utf8.count - complen - 1
+          let shown = n < 0 ? soFar : String(decoding: soFar.utf8.prefix(n), as: UTF8.self)
+          warnc(code, "\(path): \(shown)")
+          return true
         }
       }
 
-      if options.pflag && !portable(p.string) {
-        warn("\(path): \(p): component contains non-portable character")
+      if options.pflag && !portable(component.utf8) {
+        warnx("\(path): \(component): component contains non-portable character")
         return true
       }
 
-      if j.count == k.count {
+      if index == pieces.count - 1 {
         break
       }
 
       if !options.pflag {
-        errno = 0
-        let svnamemax = namemax
-        namemax = pathconf(j.joined(separator: "/"), _PC_NAME_MAX)
-        if (namemax == -1 && errno != 0) {
-          namemax = svnamemax
-        }
+        namemax = pathConfiguration(soFar, .nameMax) ?? namemax
       }
     }
 
-    var pathmax = Int(_POSIX_PATH_MAX)
+    var pathmax : Int
     if !options.pflag {
-      errno = 0;
-      pathmax = pathconf(path, _PC_PATH_MAX)
-      if (pathmax == -1 && errno != 0) {
-        pathmax = Int(PATH_MAX)
-      }
+      pathmax = pathConfiguration(path, .pathMax) ?? PATH_MAX_DEFAULT
+    } else {
+      pathmax = POSIX_PATH_MAX
     }
-
-    if pathmax != -1 && path.count >= pathmax {
-      warn("\(path): path too long (limit \(pathmax-1)")
+    if pathmax != -1 && pathd.count >= pathmax {
+      warnx("\(path): path too long (limit \(pathmax - 1))")
       return true
     }
 
     return false
   }
 
+  /// One component of a path, as the C loop sees it.
+  struct PathPiece {
+    /// The component (it has no separators in it).
+    let name : String
+    /// The path from its start through this component: the separators in front of it are included, and so is the
+    /// one after it when it is the empty last component of a path ending in a separator.
+    let throughComponent : String
+  }
+
+  /// Splits the path the way the C loop does with `strspn(p, "/")` and `strcspn(p, "/")`: separators in front of
+  /// a component are skipped, and there is always a last component, which is empty when the path is empty, only
+  /// separators, or ends in a separator ("a/b/" has "a", "b" and "").  (`FilePath.components` has no such empty
+  /// component, and the look-up of the path with its trailing separator is the one that fails for a file.)
+  func pathPieces(_ bytes : [UInt8]) -> [PathPiece] {
+    let slash = UInt8(ascii: "/")
+    var result : [PathPiece] = []
+    var p = 0
+    while true {
+      while p < bytes.count && bytes[p] == slash { p += 1 }
+      var end = p
+      while end < bytes.count && bytes[end] != slash { end += 1 }
+      result.append(PathPiece(name: String(decoding: bytes[p..<end], as: UTF8.self),
+                              throughComponent: String(decoding: bytes[..<end], as: UTF8.self)))
+      if end == bytes.count { return result }
+      p = end + 1
+    }
+  }
+
   /*
    * Check whether a path component contains only portable characters.
    */
-  func portable(_ path : String) -> Bool {
-    let charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
-    return path.allSatisfy { charset.contains($0) }
+  func portable(_ component : String.UTF8View) -> Bool {
+    let charset = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-".utf8)
+    return component.allSatisfy { charset.contains($0) }
   }
 }

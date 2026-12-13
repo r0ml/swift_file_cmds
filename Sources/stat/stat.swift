@@ -33,7 +33,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct stat : ShellCommand {
 
@@ -317,99 +316,51 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
 
 
   func runCommand() throws(CmdErr) {
-    var errs : Int32 = 0
+    var errs = 0
     var fn = 1
     if options.args.isEmpty {
-        /*#ifndef __APPLE__
-         if (fdevname_r(STDIN_FILENO, dname +
-         sizeof _PATH_DEV - 1, SPECNAMELEN) != NULL)
-         file = dname;
-         else
-         #endif
-         */
-        let file = "(stdin)"
+      let file = "(stdin)"
       do {
         let st = try FileDescriptor.standardInput.stat()
-        output(st, nil, options.statfmt ?? "", fn, options.nonl)
+        output(st, file, options.statfmt ?? "", fn, options.nonl)
       } catch {
         errs = 1
-//        linkfail = 1
-        if (!options.quiet) {
-          warn("\(file): stat")
+        if !options.quiet {
+          warnc(error.rawValue, "\(file): stat")
         }
       }
     } else {
       for file in options.args {
-        /*#ifndef __APPLE__
-         int j;
-         #endif
-         */
-        /*#ifndef __APPLE__
-         if (nfs_handle) {
-         rc = 0;
-         bzero(&fhnd, sizeof(fhnd));
-         j = MIN(2 * sizeof(fhnd), strlen(file));
-         if ((j & 1) != 0) {
-         rc = -1;
-         } else {
-         while (j) {
-         rc = hex2byte(&file[j - 2]);
-         if (rc == -1)
-         break;
-         ((char*) &fhnd)[j / 2 - 1] = rc;
-         j -= 2;
-         }
-         }
-         if (rc == -1)
-         errno = EINVAL;
-         else
-         rc = fhstat(&fhnd, &st);
-
-         } else if (usestat) {
-         #else /* __APPLE__ */
-         */
-        var st : Stat?
-
-        do {
-
+        let path = FilePath(file)
+        do throws(Errno) {
+          let st : Stat
           if options.usestat {
-            // #endif /* !__APPLE__ */
             /*
              * Try stat() and if it fails, fall back to
              * lstat() just in case we're examining a
              * broken symlink.
              */
-            do {
-              let stx = try FilePath(file).stat(followTargetSymlink: true)
-              st = stx
-            } catch(let e) {
-              if e.rawValue == ENOENT {
-                let stx = try FilePath(file).stat(followTargetSymlink: false)
-                st = stx
-              }
+            do throws(Errno) {
+              st = try path.stat(followTargetSymlink: true)
+            } catch {
+              if error != .noSuchFileOrDirectory { throw error }
+              st = try path.stat(followTargetSymlink: false)
             }
-          }
-          else {
-            try st = FilePath(file).stat(followTargetSymlink: false)
-          }
-          if let st {
-            output(st, file, options.statfmt ?? "", fn, options.nonl)
           } else {
-            warn("\(file): stat")
+            st = try path.stat(followTargetSymlink: false)
           }
-        }
-        catch {
-         errs = 1
-//          linkfail = 1;
-         if !options.quiet {
-           warn("\(file): stat")
-         }
+          output(st, file, options.statfmt ?? "", fn, options.nonl)
+        } catch {
+          errs = 1
+          if !options.quiet {
+            warnc(error.rawValue, "\(file): stat")
+          }
         }
         fn += 1
       }
     }
 
-    exit(errs) // (am_readlink ? linkfail : errs);
+    exit(errs)
   }
 
 // #if HAVE_STRUCT_STAT_ST_FLAGS
@@ -452,7 +403,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
        * The current format "substring" starts here,
        * and then we skip the magic.
        */
-      var subfmt = statfmt.removeFirst()
+      var subfmt = statfmt.isEmpty ? "\0" : statfmt.removeFirst()
 
       /*
        * Some simple one-character "formats".
@@ -615,7 +566,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
     int l, small, formats;
 */
 
-    var tsp : timespec? = nil
+    var tsp : DateTime? = nil
 
     // #ifndef __APPLE__
     var formats = FormatFlags()
@@ -631,13 +582,9 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
 //        let small = (sizeof(st->st_dev) == 4);
         data = Int(((what == .st_dev) ? st.deviceID : st.specialDeviceID).rawValue)
 
-        let ssdata = (what == .st_dev) ?
-        Darwin.devname(st.deviceID.rawValue, S_IFBLK) :
-        Darwin.devname(st.specialDeviceID.rawValue,
-                       st.type == .characterSpecial ? S_IFCHR :
-                        st.type == .blockSpecial ? S_IFBLK :
-                  0)
-        sdata = ssdata == nil ? "???" : String(cString: ssdata!)
+        sdata = (what == .st_dev) ?
+          deviceName(st.deviceID, as: .blockSpecial) ?? "???" :
+          deviceName(st.specialDeviceID, as: st.type) ?? "???"
 
         if (hilo == .high) {
           data = (data >> 24) & 0x0ff
@@ -703,11 +650,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
       case .st_uid:
 //        small = (sizeof(st->st_uid) == 4);
         data = Int(st.userID.rawValue)
-        if let k = Darwin.user_from_uid(st.userID.rawValue, 1) {
-          sdata = String(cString: k)
-        } else {
-          sdata = "(\(st.userID))"
-        }
+        sdata = getPasswd(of: Int(st.userID.rawValue))?.name ?? "(\(st.userID.rawValue))"
         formats = [.DECIMAL, .OCTAL, .UNSIGNED, .HEX, .STRING]
         if ofmt == [] {
           ofmt = .UNSIGNED
@@ -715,47 +658,38 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
       case .st_gid:
 //        small = (sizeof(st->st_gid) == 4);
         data = Int(st.groupID.rawValue)
-        if let k = group_from_gid(st.groupID.rawValue, 1) {
-          sdata = String(cString: k)
-        } else {
-          sdata = "(\(st.groupID))"
-        }
+        sdata = getGroupEntry(of: Int(st.groupID.rawValue))?.name ?? "(\(st.groupID.rawValue))"
         formats = [.DECIMAL, .OCTAL, .UNSIGNED, .HEX, .STRING]
         if (ofmt == []) {
           ofmt = .UNSIGNED
         }
       case .st_atime:
-        tsp = st.st_atim
+        tsp = DateTime(st.st_atim)
         fallthrough
       case .st_mtime:
         if (tsp == nil) {
-          tsp = st.st_mtim
+          tsp = DateTime(st.st_mtim)
         }
         fallthrough
       case .st_ctime:
         if (tsp == nil) {
-          tsp = st.st_ctim
+          tsp = DateTime(st.st_ctim)
         }
         fallthrough
 // #if HAVE_STRUCT_STAT_ST_BIRTHTIME
       case .st_btime:
         if (tsp == nil) {
-          tsp = st.st_birthtim
+          tsp = DateTime(st.st_birthtim)
         }
 // #endif /* HAVE_STRUCT_STAT_ST_BIRTHTIME */
 //        small = (sizeof(ts.tv_sec) == 4);
-        data = Int(tsp!.tv_sec)
-        var tm = localtime(&tsp!.tv_sec)
+        data = tsp!.secs
+        var tm = POSIXtime(local: DateTime(tsp!.secs))
         if (tm == nil) {
-          tsp!.tv_sec = 0
-          tm = localtime(&tsp!.tv_sec)
+          tsp!.secs = 0
+          tm = POSIXtime(local: DateTime(0))
         }
-
-        {
-          var path = Array(repeating: CChar(0), count: 1024)
-          strftime(&path, 1024, options.timefmt, tm)
-          sdata = String(cString: path)
-        }()
+        sdata = tm?.formatted(options.timefmt ?? "") ?? ""
 
         formats = [.DECIMAL, .OCTAL, .UNSIGNED, .HEX, .FLOAT, .STRING]
         if (ofmt == []) {
@@ -814,11 +748,9 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
         if file == nil {
           sdata = "(stdin)"
         } else {
-          if let p = Darwin.realpath(file, nil) {
-            sdata = (ofmt == .STRING ? " -> " : "") + String(cString: p)
-            free(p)
-//          } else {
-//            linkfail = 1;
+          // (as much of the path as could be resolved is used, even if the resolving failed)
+          if let p = resolvedPath(file!) {
+            sdata = (ofmt == .STRING ? " -> " : "") + p
           }
         }
 
@@ -830,13 +762,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
 //        small = 0;
         data = 0;
         if st.type == .symbolicLink {
-          var path = Array(repeating: CChar(0), count: Int(PATH_MAX))
-          let l = readlink(file, &path, Int(PATH_MAX)-1)
-          let p = String(cString: path)
-//          if (l == -1) {
-//            linkfail = 1;
-//            l = 0;
-//            path[0] = '\0';
+          let p = (try? readlink(file ?? "")) ?? ""
           sdata = (ofmt == .STRING ? " -> " : "") + p
         }
         else {
@@ -952,8 +878,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
           lfmt.append("\(size)")
         }
         lfmt.append("lld")
-        let s = String(cString: fmtcheck(strdup(lfmt), strdup("%lld")))
-        return s.cFormat(tsp!.tv_sec)
+        return lfmt.cFormat(tsp!.secs)
       }
 
       /*
@@ -998,7 +923,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
        * less significant figures.
        */
       while prec < 9 {
-        tsp!.tv_sec /= 10
+        tsp!.nanosecs /= 10
         prec += 1
       }
 
@@ -1006,8 +931,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
        * Use the format, and then tack on any zeroes that
        * might be required to make up the requested precision.
        */
-      let s = String(cString: fmtcheck(strdup(lfmt), strdup("%lld %ld")))
-      var r = s.cFormat(Int64(tsp!.tv_sec), Int32(tsp!.tv_nsec))
+      var r = lfmt.cFormat(tsp!.secs, tsp!.nanosecs)
       if prec > 9 { r.append(contentsOf: String(repeating: "0", count: prec-9))
         prec = 9
       }
@@ -1032,8 +956,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
         errx(1, "\(fmt): bad format")
       }
       lfmt.append("s")
-      let s = String(cString: fmtcheck(strdup(lfmt), strdup("%s")))
-      return s.cFormat(sdata!)
+      return lfmt.cFormat(sdata!)
     }
 
     /*
@@ -1058,8 +981,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
         break
     }
 
-    let s = String(cString: fmtcheck(strdup(lfmt), strdup("%llu")))
-    return s.cFormat(data)
+    return lfmt.cFormat(data)
   }
 
 

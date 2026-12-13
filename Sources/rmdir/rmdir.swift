@@ -33,7 +33,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct rmdir : ShellCommand {
 
@@ -71,39 +70,51 @@ import Darwin
   func runCommand() async throws(CmdErr) {
     var errors = false
     for argv in options.args {
-      if Darwin.rmdir(argv) < 0 {
-        warnx(argv)
+      do {
+        try FilePath(argv).removeDirectory()
+      } catch {
+        warnc(error.code, argv)
         errors = true
-      } else {
-        if options.vflag {
-          print(argv)
-        }
-        if options.pflag {
-          errors = rm_path(argv, options.vflag) || errors
-        }
+        continue
+      }
+      if options.vflag {
+        print(argv)
+      }
+      if options.pflag {
+        errors = rm_path(argv) || errors
       }
     }
-    exit(errors ? 1 : 0);
+    if errors {
+      throw CmdErr(1, "")
+    }
   }
 
-  func rm_path(_ pp : String, _ verbose : Bool) -> Bool  {
-    var path = pp.split(separator: "/", omittingEmptySubsequences: false)
+  /// Removes the parents of the directory just removed, one after the other, as far as it can.
+  /// Returns true if there was an error.
+  func rm_path(_ pathArgument : String) -> Bool {
+    var path = Array(pathArgument.utf8)
+    let slash = UInt8(ascii: "/")
 
-    while !path.isEmpty {
-      /* Delete trailing slashes. */
-      while path.last?.isEmpty == true { path.removeLast() }
-      if path.isEmpty { break }
+    // Delete trailing slashes (all but the first character, which is never deleted).
+    while path.count > 1 && path.last == slash { path.removeLast() }
 
+    while let lastSlash = path.lastIndex(of: slash) {
+      // Cut the path back to before the last slash, along with the slashes before it.
+      var end = lastSlash
+      while end > 0 && path[end - 1] == slash { end -= 1 }
+      if end == 0 { break }
+      path.removeSubrange(end...)
 
-      let pp = path.joined(separator: "/")
-      if Darwin.rmdir(pp) < 0 {
-        warnx(pp)
+      let name = String(decoding: path, as: UTF8.self)
+      do {
+        try FilePath(name).removeDirectory()
+      } catch {
+        warnc(error.code, name)
         return true
       }
-      if verbose {
-        print(path)
+      if options.vflag {
+        print(name)
       }
-      path.removeLast()
     }
 
     return false

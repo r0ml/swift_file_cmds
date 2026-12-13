@@ -33,264 +33,113 @@
  */
 
 import CMigration
-import Darwin
 
+/// The ways the device numbers can be packed into a `dev_t`, each in a few bits for the major number and the rest for the
+/// minor number (and so the number of bits is the check on what is given).  The checks are the C ones: a number that
+/// doesn't come back out as it went in is an error, and of the errors the last one found is the one reported, except for
+/// the native and NetBSD formats, which stop at the first.
 extension mknod {
   typealias pack_t = ([UInt]) throws(StringError) -> UInt
-  
+
   enum StringError : String, Error {
     case iMajorError = "invalid major number"
     case iMinorError = "invalid minor number"
     case tooManyFields = "too many fields for format"
-    case invalidUnit = "Invalid unit number"
-    case invalidSubunit = "Invalid subunit number"
+    case invalidUnit = "invalid unit number"
+    case invalidSubunit = "invalid subunit number"
   }
-  
-  func makedev(_ major: UInt, _ minor: UInt) -> UInt {
-    return (major << 24) | minor
+
+  /// A `dev_t` is 32 bits: what is made of the numbers (as the C does it with `u_long`) is cut down to that.
+  private func dev32(_ x : UInt) -> UInt32 { UInt32(truncatingIfNeeded: x) }
+
+  /// A format of a major and a minor number.
+  private func packMajorMinor(_ numbers : [UInt],
+                              make : (UInt, UInt) -> UInt32,
+                              major : (UInt32) -> UInt32,
+                              minor : (UInt32) -> UInt32,
+                              stopAtFirst : Bool) throws(StringError) -> UInt {
+    guard numbers.count == 2 else { throw .tooManyFields }
+    let dev = make(numbers[0], numbers[1])
+    var error : StringError? = nil
+    if UInt(major(dev)) != numbers[0] {
+      error = .iMajorError
+    }
+    if UInt(minor(dev)) != numbers[1] && !(stopAtFirst && error != nil) {
+      error = .iMinorError
+    }
+    if let error { throw error }
+    return UInt(dev)
   }
-  
-  func major(_ x : UInt) -> UInt32 {
-    return UInt32((x >> 24) & 0xff)
-  }
-  
-  func minor(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0xffffff)
-  }
-  
+
   /* exported */
   func pack_native(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
-    if numbers.count == 2 {
-      dev = makedev(numbers[0], numbers[1])
-      if major(dev) != numbers[0] {
-        throw .iMajorError
-      }
-      else if minor(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else {
-      throw .tooManyFields
-    }
-    return (dev);
+    try packMajorMinor(numbers,
+                       make: { dev32(($0 << 24) | $1) },
+                       major: { ($0 >> 24) & 0xff },
+                       minor: { $0 & 0xffffff },
+                       stopAtFirst: true)
   }
-  
-  // ===============================================
-  
-  /*
-   func pack_netbsd(_ n : Int, _ numbers : [UInt]) throws(StringError) -> UInt {
-   var dev : UInt = 0
-   
-   if n == 2 {
-   dev = makedev_netbsd(numbers[0], numbers[1])
-   if major_netbsd(dev) != numbers[0] {
-   throw .iMajorError
-   }
-   else if minor_netbsd(dev) != numbers[1] {
-   throw .iMinorError
-   } else {
-   throw .tooManyFields
-   }
-   }
-   return dev
-   }
-   */
-  
-  // ===============================================
-  
-  func makedev_freebsd(_ x: UInt, _ y: UInt) -> UInt {
-    return ((x << 8) & 0x0000ff00) | y & 0xffff00ff
+
+  func pack_netbsd(_ numbers : [UInt]) throws(StringError) -> UInt {
+    try packMajorMinor(numbers,
+                       make: { dev32((($0 << 8) & 0x000fff00) | (($1 << 12) & 0xfff00000) | (($1 << 0) & 0x000000ff)) },
+                       major: { ($0 & 0x000fff00) >> 8 },
+                       minor: { (($0 & 0xfff00000) >> 12) | (($0 & 0x000000ff) >> 0) },
+                       stopAtFirst: true)
   }
-  
-  func major_freebsd(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0x0000ff0) >> 8)
-  }
-  
-  func minor_freebsd(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0xffff00ff)
-  }
-  
+
   func pack_freebsd(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
-    if numbers.count == 2 {
-      dev = makedev_freebsd(numbers[0], numbers[1]);
-      if major_freebsd(dev) != numbers[0] {
-        throw .iMajorError
-      } else if minor_freebsd(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else {
-      throw .tooManyFields
-    }
-    return dev
+    try packMajorMinor(numbers,
+                       make: { dev32((($0 << 8) & 0x0000ff00) | (($1 << 0) & 0xffff00ff)) },
+                       major: { ($0 & 0x0000ff00) >> 8 },
+                       minor: { ($0 & 0xffff00ff) >> 0 },
+                       stopAtFirst: false)
   }
-  
-  // ===============================================
-  
-  func makedev_8_8(_ x: UInt, _ y: UInt) -> UInt {
-    return ((x << 8) & 0x0000ff00) | y & 0x000000ff
-  }
-  
-  func major_8_8(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0x0000ff0) >> 8)
-  }
-  
-  func minor_8_8(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0x000000ff)
-  }
-  
+
   func pack_8_8(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
-    if numbers.count == 2 {
-      dev = makedev_8_8(numbers[0], numbers[1])
-      if major_8_8(dev) != numbers[0] {
-        throw .iMajorError
-      } else if minor_8_8(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else {
-      throw .tooManyFields
-    }
-    return dev
+    try packMajorMinor(numbers,
+                       make: { dev32((($0 << 8) & 0x0000ff00) | (($1 << 0) & 0x000000ff)) },
+                       major: { ($0 & 0x0000ff00) >> 8 },
+                       minor: { ($0 & 0x000000ff) >> 0 },
+                       stopAtFirst: false)
   }
-  
-  // ===============================================
-  
-  func makedev_12_20(_ x: UInt, _ y: UInt) -> UInt {
-    return ((x << 20) & 0xfff00000) | y & 0x000fffff
-  }
-  
-  func major_12_20(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0xfff00000) >> 20)
-  }
-  
-  func minor_12_20(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0x000fffff)
-  }
-  
+
   func pack_12_20(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
-    if numbers.count == 2 {
-      dev = makedev_12_20(numbers[0], numbers[1])
-      if major_12_20(dev) != numbers[0] {
-        throw .iMajorError
-      } else if minor_12_20(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else {
-      throw .tooManyFields
-    }
-    return dev
+    try packMajorMinor(numbers,
+                       make: { dev32((($0 << 20) & 0xfff00000) | (($1 << 0) & 0x000fffff)) },
+                       major: { ($0 & 0xfff00000) >> 20 },
+                       minor: { ($0 & 0x000fffff) >> 0 },
+                       stopAtFirst: false)
   }
-  
-  // ===============================================
-  
-  func makedev_14_18(_ x: UInt, _ y: UInt) -> UInt {
-    return ((x << 18) & 0xfffc0000) | y & 0x0003ffff
-  }
-  
-  func major_14_18(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0xfffc0000) >> 18)
-  }
-  
-  func minor_14_18(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0x0003ffff)
-  }
-  
+
   func pack_14_18(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
-    if numbers.count == 2 {
-      dev = makedev_14_18(numbers[0], numbers[1])
-      if major_14_18(dev) != numbers[0] {
-        throw .iMajorError
-      } else if minor_14_18(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else {
-      throw .tooManyFields
-    }
-    return dev
+    try packMajorMinor(numbers,
+                       make: { dev32((($0 << 18) & 0xfffc0000) | (($1 << 0) & 0x0003ffff)) },
+                       major: { ($0 & 0xfffc0000) >> 18 },
+                       minor: { ($0 & 0x0003ffff) >> 0 },
+                       stopAtFirst: false)
   }
-  
-  // ===============================================
-  
-  func makedev_8_24(_ x: UInt, _ y: UInt) -> UInt {
-    return ((x << 24) & 0xff000000) | y & 0x00ffffff
-  }
-  
-  func major_8_24(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0xff000000) >> 24)
-  }
-  
-  func minor_8_24(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0x00ffffff)
-  }
-  
+
   func pack_8_24(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
-    if numbers.count == 2 {
-      dev = makedev_8_24(numbers[0], numbers[1])
-      if major_8_24(dev) != numbers[0] {
-        throw .iMajorError
-      } else if minor_8_24(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else {
-      throw .tooManyFields
-    }
-    return dev
+    try packMajorMinor(numbers,
+                       make: { dev32((($0 << 24) & 0xff000000) | (($1 << 0) & 0x00ffffff)) },
+                       major: { ($0 & 0xff000000) >> 24 },
+                       minor: { ($0 & 0x00ffffff) >> 0 },
+                       stopAtFirst: false)
   }
-  
-  // ===============================================
-  
-  func makedev_12_12_8(_ x: UInt, _ y: UInt, _ z : UInt) -> UInt {
-    return ((x << 20) & 0xfff00000) | ((y << 8) & 0x000fff00) | (z & 0x000000ff)
-  }
-  
-  func major_12_12_8(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0xfff00000) >> 20)
-  }
-  
-  func unit_12_12_8(_ x : UInt) -> UInt32 {
-    return UInt32((x & 0x000fff00) >> 8)
-  }
-  
-  func subunit_12_12_8(_ x : UInt) -> UInt32 {
-    return UInt32(x & 0x000000ff)
-  }
-  
+
+  /// BSD/OS: a major and a minor number, or a major number, a unit and a subunit.
   func pack_bsdos(_ numbers : [UInt]) throws(StringError) -> UInt {
-    var dev : UInt = 0
-    
     if numbers.count == 2 {
-      dev = makedev_12_20(numbers[0], numbers[1])
-      if major_12_20(dev) != numbers[0] {
-        throw .iMajorError
-      } else if minor_12_20(dev) != numbers[1] {
-        throw .iMinorError
-      }
-    } else if numbers.count == 3 {
-      dev = makedev_12_12_8(numbers[0], numbers[1], numbers[2])
-      if major_12_12_8(dev) != numbers[0] {
-        throw .iMajorError
-      }
-      if unit_12_12_8(dev) != numbers[1] {
-        throw .invalidUnit
-      }
-      if subunit_12_12_8(dev) != numbers[2] {
-        throw .invalidSubunit
-      }
-    } else {
-      throw .tooManyFields
+      return try pack_12_20(numbers)
     }
-    return dev
+    guard numbers.count == 3 else { throw .tooManyFields }
+    let dev = dev32(((numbers[0] << 20) & 0xfff00000) | ((numbers[1] << 8) & 0x000fff00) | ((numbers[2] << 0) & 0x000000ff))
+    var error : StringError? = nil
+    if UInt((dev & 0xfff00000) >> 20) != numbers[0] { error = .iMajorError }
+    if UInt((dev & 0x000fff00) >> 8) != numbers[1] { error = .invalidUnit }
+    if UInt((dev & 0x000000ff) >> 0) != numbers[2] { error = .invalidSubunit }
+    if let error { throw error }
+    return UInt(dev)
   }
-
-
 }
