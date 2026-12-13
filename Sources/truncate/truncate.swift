@@ -36,243 +36,138 @@
  */
 
 import CMigration
-import Darwin
-// import System
-
-enum SimpleError: Error {
-    case message(String)
-}
 
 @main struct truncate : ShellCommand {
 
   struct CommandOptions {
-    var no_create: Bool = false
-    var do_refer : Bool = false
+    var no_create = false
+    var do_refer = false
     var rname : String?
-    var rsize : Int = 0
     var do_relative = false
     var do_round = false
-    var args : [String] = []
-    var do_dealloc = false
-    var do_truncate = true
     var got_size = false
-    var sz = 0
+    /// The size given with -s (negative for "-" and "/")
+    var sz : Int64 = 0
+    var args : [String] = []
   }
-
-  /*
-   struct stat sb;
-   mode_t omode;
-   #ifdef __APPLE__
-   off_t oflow, rsize, sz, tsize, round;
-   #else
-   off_t oflow, rsize, sz, tsize, round, off, len;
-   #endif
-   uint64_t usz;
-   int ch, error, fd, oflags, r;
-   #ifndef __APPLE__
-   int do_dealloc;
-   #endif
-   int do_truncate;
-   int no_create;
-   int do_relative;
-   int do_round;
-   int do_refer;
-   int got_size;
-   char *fname, *rname;
-   #ifndef __APPLE__
-   struct spacectl_range sr;
-   #endif
-
-   fd = -1;
-   #ifdef __APPLE__
-   rsize = tsize = sz = 0;
-   no_create = do_relative = do_round = do_refer =
-   got_size = 0;
-   #else
-   rsize = tsize = sz = off = 0;
-   len = -1;
-   do_dealloc = no_create = do_relative = do_round = do_refer =
-   got_size = 0;
-   #endif
-   do_truncate = 1;
-   error = r = 0;
-   rname = NULL;
-   */
 
   var options : CommandOptions!
 
   func parseOptions() async throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
-    //    while ((ch = getopt(argc, argv, "HLPRfhvx")) != -1)
     let go = BSDGetopt("cr:s:")
-    while let (k,v) = try go.getopt() {
+    while let (k, v) = try go.getopt() {
       switch k {
-
-          //  "cdr:s:o:l:"   // not Apple
         case "c":
           options.no_create = true
-
-
-       case "d": // not possible because Apple does not have this option
-          options.do_dealloc = true
-          options.do_truncate = false
-
         case "r":
           options.do_refer = true
           options.rname = v
         case "s":
+          // the last -s is the one that counts
+          options.do_relative = false
+          options.do_round = false
           if v.hasPrefix("+") || v.hasPrefix("-") {
             options.do_relative = true
           } else if v.hasPrefix("%") || v.hasPrefix("/") {
             options.do_round = true
           }
-          do {
-            let usz = try expand_number(options.do_relative || options.do_round ?
-                                        String(v.dropFirst()) : v)
-            guard let kk = Int(exactly: usz) else { throw SimpleError.message("invalid size argument `\(v)'") }
-            let jj = v.hasPrefix("-") || v.hasPrefix("/") ? -kk : kk
-            options.sz = jj
-            options.got_size = true
-          } catch {
-            errx(Int(EXIT_FAILURE), "invalid size argument `\(v)'")
+          let digits = options.do_relative || options.do_round ? String(v.dropFirst()) : v
+          guard let usz = try? expand_number(digits), let kk = Int64(exactly: usz) else {
+            errx(1, "invalid size argument `\(v)'")
           }
-
-          /*
-           case 'o':
-           if (expand_number(optarg, &usz) == -1 ||
-           (off_t)usz < 0)
-           errx(EXIT_FAILURE,
-           "invalid offset argument `%s'", optarg);
-
-           off = usz;
-           break;
-           case 'l':
-           if (expand_number(optarg, &usz) == -1 ||
-           (off_t)usz <= 0)
-           errx(EXIT_FAILURE,
-           "invalid length argument `%s'", optarg);
-
-           len = usz;
-           break;
-           */
+          options.sz = v.hasPrefix("-") || v.hasPrefix("/") ? -kk : kk
+          options.got_size = true
         default:
           throw CmdErr(1)
       }
-
     }
     options.args = go.remaining
 
-    /*
-     * Exactly one of do_refer, got_size or do_dealloc must be specified.
-     * Since do_relative implies got_size, do_relative, do_refer and
-     * do_dealloc are also mutually exclusive.  If do_dealloc is specified,
-     * the length argument must be set.  See usage() for allowed
-     * invocations.
-     */
-    if options.args.isEmpty || ((options.do_refer ? 1 : 0) + (options.got_size ? 1 : 0) + (options.do_dealloc ? 1 : 0) ) != 1 {
-      /*
-       if (argc < 1 || do_refer + got_size + do_dealloc != 1 ||
-       (do_dealloc == 1 && len == -1))
-       #endif
-       */
+    // Exactly one of do_refer and got_size must be specified, and there must be files.
+    if options.args.isEmpty || (options.do_refer ? 1 : 0) + (options.got_size ? 1 : 0) != 1 {
       throw CmdErr(1)
     }
     return options
   }
 
-
-
   func runCommand() async throws(CmdErr) {
-
-    var tsize = 0
-    if options.do_refer  {
-      var sb : stat = stat()
-      if (stat(options.rname, &sb) == -1) {
-        err(Int(EXIT_FAILURE), options.rname);
+    var tsize : Int64 = 0
+    if options.do_refer, let rname = options.rname {
+      do {
+        tsize = try FilePath(rname).stat(followTargetSymlink: true).size
+      } catch {
+        warnc(error.rawValue, rname)
+        exit(1)
       }
-      tsize = Int(sb.st_size)
-    }
-    else if !options.do_dealloc {
+    } else if !options.do_relative && !options.do_round {
       tsize = options.sz
     }
 
-    var error = 0
+    var errors = 0
     for fname in options.args {
-      error += once(fname, tsize)
+      errors += once(fname, tsize)
     }
-    exit(error > 0 ? EXIT_FAILURE : EXIT_SUCCESS)
+    if errors > 0 {
+      throw CmdErr(1, "")
+    }
   }
 
-  func once(_ fname : String, _ ttsize : Int) -> Int {
-    let oflags = options.no_create ? O_WRONLY : O_WRONLY | O_CREAT
-    let omode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
-    var sb : stat = stat()
+  /// Sets the size of one file.  Returns 1 if there was an error.
+  func once(_ fname : String, _ referenceSize : Int64) -> Int {
+    var tsize = referenceSize
 
-    var tsize = ttsize
-
-    let fd = Darwin.open(fname, oflags, omode)
-    if fd == -1 {
-      if (errno != ENOENT) {
-        warn(fname)
-        return 1
-      }
-      return 0
+    let fd : FileDescriptor
+    do {
+      fd = try FileDescriptor.open(FilePath(fname), .writeOnly,
+                                   options: options.no_create ? [] : [.create],
+                                   permissions: [.ownerReadWrite, .groupRead, .otherRead])
+    } catch {
+      let code = (error as? Errno ?? .ioError)
+      // A file that isn't there is quietly skipped
+      if code == .noSuchFileOrDirectory { return 0 }
+      warnc(code.rawValue, fname)
+      return 1
     }
-    defer { close(fd) }
+    defer { try? fd.close() }
 
-    if options.do_relative {
-      if (fstat(fd, &sb) == -1) {
-        warn(fname)
+    if options.do_relative || options.do_round {
+      let current : Int64
+      do {
+        current = try fd.stat().size
+      } catch {
+        warnc(error.rawValue, fname)
         return 1
       }
-      let oflow = Int(sb.st_size) + options.sz
-      if oflow < Int(sb.st_size) + options.sz {
-        errno = EFBIG;
-        warn(fname)
-        return 1
-      }
-      tsize = oflow;
-    }
-    if options.do_round {
-      if (fstat(fd, &sb) == -1) {
-        warn(fname)
-        return 1
-      }
-      var sz = options.sz
-      if (sz < 0) {
-        sz = -sz
-      }
-      if (Int(sb.st_size) % sz) != 0 {
-        var round = Int(sb.st_size) / sz
-        if (round != sz && options.sz < 0) {
-          round -= 1
-        }
-        else if (options.sz > 0) {
-          round += 1
-        }
-        tsize = (round < 0 ? 0 : round) * sz;
+
+      if options.do_relative {
+        // (a result that is out of range wraps around, and then counts as negative)
+        tsize = current &+ options.sz
       } else {
-        tsize = Int(sb.st_size)
+        let unit = options.sz < 0 ? -options.sz : options.sz
+        if unit == 0 {
+          tsize = 0
+        } else if current % unit != 0 {
+          var round = current / unit
+          if round != unit && options.sz < 0 {
+            round -= 1
+          } else if options.sz > 0 {
+            round += 1
+          }
+          tsize = (round < 0 ? 0 : round) &* unit
+        } else {
+          tsize = current
+        }
       }
     }
-    if (tsize < 0) {
+    if tsize < 0 {
       tsize = 0
     }
 
-    /*
-     if options.do_dealloc {
-     sr.r_offset = off;
-     sr.r_len = len;
-     r = fspacectl(fd, SPACECTL_DEALLOC, &sr, 0, &sr);
-     }
-     */
-
-    var r : Int32 = 0
-    if options.do_truncate {
-      r = ftruncate(fd, Int64(tsize))
-    }
-    if (r == -1) {
-      warn(fname)
+    do {
+      try fd.resize(to: tsize)
+    } catch {
+      warnc((error as? Errno ?? .ioError).rawValue, fname)
       return 1
     }
     return 0

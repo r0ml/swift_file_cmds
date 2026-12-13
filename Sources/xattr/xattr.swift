@@ -25,8 +25,8 @@
  * IN THE SOFTWARE.
  */
 
+
 import CMigration
-import Darwin
 
 @main struct xattr : ShellCommand {
 
@@ -49,22 +49,9 @@ import Darwin
     var req_args = 0
   }
 
-  typealias attribute_iterator = (Int32, FilePath, String) -> Bool
-
-  //  __attribute__((__format__ (__printf__, 2, 3)))
-  /*  static void
-   usage(int exit_code, const char *error_format, ...)
-   {
-   if (error_format != NULL) {
-   va_list ap;
-   va_start(ap, error_format);
-   vprintf(error_format, ap);
-   printf("\n\n");
-   va_end(ap);
-   }
-   */
   var options : CommandOptions!
 
+  // The usage goes to standard output (as it does in the system's xattr), and ends the command.
   var usage = """
 usage: xattr [-l] [-r] [-s] [-v] [-x] file [file ...]
        xattr -p [-l] [-r] [-s] [-v] [-x] attr_name file [file ...]
@@ -80,369 +67,322 @@ The fifth form (-c) deletes (clears) all xattrs.
 
 options:
   -h: print this help
-  -l: print long format (attr_name: attr_value and hex output has offsets and ascii representation)
+  -l: print long format (attr_name: attr_value and hex output has offsets and
+      ascii representation)
   -r: act recursively
   -s: act on the symbolic link itself rather than what the link points to
   -v: also print filename (automatic with -r and with multiple files)
   -x: attr_value is represented as a hex string for input and output
+
 """
 
-  /*
-   __attribute__((__format__ (__printf__, 2, 3)))
-*/
+  // MARK: output
 
-  func print_error(_ filename : String, _ error_format : String) {
-    var stderr = FileDescriptor.standardError
-    var access_flags : Int32 = 0
-    if options.sflag {
-      access_flags |= AT_SYMLINK_NOFOLLOW;
+  /// Writes bytes to standard output.
+  func emit(_ bytes : [UInt8]) {
+    try? FileDescriptor.standardOutput.writeAllBytes(bytes)
+  }
+
+  func emit(_ s : String) { emit(Array(s.utf8)) }
+
+  /// Writes the message (if there is one) and the usage to standard output, and exits.
+  func usageExit(_ code : Int, _ message : [UInt8]? = nil) -> Never {
+    if let message {
+      emit(message)
+      emit("\n\n")
     }
-    if (faccessat(AT_FDCWD, filename, F_OK, access_flags) != 0) {
-      let saved_errno = errno
-      if (saved_errno == ENOENT) {
-        print("\(programName): No such file: \(filename)", to: &stderr)
+    emit(usage)
+    exit(code)
+  }
+
+  // MARK: errors
+
+  /// Reports an error on `filename`, which makes the exit status non-zero.
+  ///
+  /// If the file doesn't exist, that is what is reported, whatever the error was.
+  func print_error(_ filename : String, _ message : String) {
+    let stderr = FileDescriptor.standardError
+    do {
+      _ = try FilePath(filename).stat(followTargetSymlink: !options.sflag)
+    } catch {
+      if error == .noSuchFileOrDirectory {
+        try? stderr.writeAllBytes(Array("\(programName): No such file: \(filename)\n".utf8))
         return
       }
     }
-
-    print("\(programName): ", terminator: "", to: &stderr)
-    print(error_format, to: &stderr)
+    try? stderr.writeAllBytes(Array("\(programName): \(message)\n".utf8))
   }
 
-  func print_errno(_ filename : FilePath, _ attr_name : String?, _ err : Int32) {
-    if let attr_name,
-       err == ENOATTR {
-      print_error(filename.string, "\(filename.string): No such xattr: \(attr_name)")
+  func print_errno(_ filename : String, _ attr_name : String?, _ err : Int32) {
+    if let attr_name, err == noSuchAttribute {
+      print_error(filename, "\(filename): No such xattr: \(attr_name)")
     } else {
-      if let se = strerror(err) {
-        print_error(filename.string, "[Errno \(err)] \(se): '\(filename.string)'")
-      } else {
-        print_error(filename.string, "[Errno \(err)]: '\(filename.string)'")
-      }
+      print_error(filename, "[Errno \(err)] \(POSIXErrno(err).description): '\(filename)'")
     }
   }
 
- func get_filename_prefix(_ filename : FilePath) -> String {
-   if options.vflag || options.rflag || options.nfiles > 1 {
-     return "\(filename.string): "
+  // MARK: printing
+
+  func get_filename_prefix(_ filename : String) -> String {
+    if options.vflag || options.rflag || options.nfiles > 1 {
+      return "\(filename): "
     }
     return ""
   }
 
-  func iterate_all_attributes(_ fd : Int32, _ filename : FilePath, _ iterator_func : attribute_iterator ) -> Bool {
-    var status = 0
-    let res2 = flistxattr(fd, nil, 0, 0)
-    if (res2 == -1) {
-      print_errno(filename, nil, errno)
-      return true
-    }
-
-    var buf = Array(repeating: Int8(0), count: res2)
-    let res = flistxattr(fd, &buf, res2, 0)
-    if (res == -1) {
-      print_errno(filename, nil, errno)
-      return true
-    }
-
-    var cur = buf
-    while (cur.count > 0) {
-      let attr_name = String(cString: cur)
-      let attr_len = strlen(cur) + 1
-      if iterator_func(fd, filename, attr_name) {
-        // there was an error
-        status = 1
-      }
-      cur = Array(buf.dropFirst(attr_len))
-    }
-    return status == 1
+  /// The characters of the segment, with a dot for those that can't be printed.
+  func get_printable_segment(_ segment : ArraySlice<UInt8>) -> String {
+    String(decoding: segment.map { $0 >= 0x20 && $0 < 0x7F ? $0 : UInt8(ascii: ".") }, as: UTF8.self)
   }
 
-  func get_printable_segment(_ segment : [UInt8]) -> String {
-    var printable_segment = ""
-    for i in segment {
-      let j = isprint(Int32(i))
-      let h = Character.from(i)
-      let k = h == nil || j == 0 ? "." : String(h!)
-      printable_segment.append(k)
-    }
-    return printable_segment
+  func hex(_ value : Int, width : Int) -> String {
+    let h = String(value, radix: 16, uppercase: true)
+    return String(repeating: "0", count: max(0, width - h.count)) + h
   }
 
-  func print_one_xattr_hex(_ attr_value : [UInt8] ) {
+  func print_one_xattr_hex(_ attr_value : [UInt8]) {
     let incr = 16
 
     for i in stride(from: 0, to: attr_value.count, by: incr) {
-      let segment = attr_value.dropFirst(i)[0..<min(incr, attr_value.count-i)]
-      var segment_hex = ""
-      for s in segment {
-        let j = String(s, radix: 16)
-        let jj = String(repeating: "0", count: 2 - j.count) + j + " "
-        segment_hex.append(jj)
-      }
-
+      let segment = attr_value[i ..< min(i + incr, attr_value.count)]
+      let segment_hex = segment.map { hex(Int($0), width: 2) + " " }.joined()
       if options.lflag {
-        let printable_segment = get_printable_segment(Array(segment))
-        let kk = segment_hex + Array(repeating: " ", count: incr * 3 - segment_hex.count)
-        print("%08lX  \(kk) |\(printable_segment)|", i);
+        let padding = String(repeating: " ", count: max(0, incr * 3 - segment_hex.count))
+        emit("\(hex(i, width: 8))  \(segment_hex)\(padding) |\(get_printable_segment(segment))|\n")
       } else {
-        print(segment_hex)
+        emit("\(segment_hex)\n")
       }
     }
     if options.lflag {
-      let hexString = String(attr_value.count, radix: 16)
-      let paddedHex = String(repeating: "0", count: max(0, 8 - hexString.count)) + hexString
-      print(paddedHex)
+      emit("\(hex(attr_value.count, width: 8))\n")
     }
   }
 
-  func print_one_xattr(_ filename : FilePath, _ attr_name : String, _ attr_value : [UInt8]) {
-
+  func print_one_xattr(_ filename : String, _ attr_name : String, _ attr_value : [UInt8]) {
     let filename_with_prefix = get_filename_prefix(filename)
+    // the value is printed as a C string would be: up to the first NUL
+    let text = Array(attr_value.prefix { $0 != 0 })
     if options.lflag {
       if options.xflag {
-        print("\(filename_with_prefix)\(attr_name):", terminator: "")
+        emit("\(filename_with_prefix)\(attr_name):\n")
         print_one_xattr_hex(attr_value)
       } else {
-        print("\(filename_with_prefix)\(attr_name): \(attr_value)")
+        emit(Array("\(filename_with_prefix)\(attr_name): ".utf8) + text + [10])
       }
     } else {
       if options.pflag {
         if options.xflag {
           if !filename_with_prefix.isEmpty {
-            print("\(filename_with_prefix)")
+            emit("\(filename_with_prefix)\n")
           }
           print_one_xattr_hex(attr_value)
         } else {
-          let av = String(cString: attr_value)
-          print("\(filename_with_prefix)\(av)")
+          emit(Array(filename_with_prefix.utf8) + text + [10])
         }
       } else {
-        print("\(filename_with_prefix)\(attr_name)")
+        emit("\(filename_with_prefix)\(attr_name)\n")
       }
     }
   }
 
-  func read_attribute(_ fd : Int32, _ filename : FilePath, _ name : String) -> Bool {
-    let res2 = fgetxattr(fd, name, nil, 0, 0, 0) // res is the lengtth of the attr in bytes
-    if (res2 == -1) {
-      print_errno(filename, name, errno)
+  // MARK: attributes
+
+  /// Reads (and prints) one attribute.  Returns true if there was an error.
+  func read_attribute(_ path : FilePath, _ filename : String, _ name : String) -> Bool {
+    do {
+      let value = try attributeValue(of: path, named: name, follow: !options.sflag)
+      print_one_xattr(filename, name, value)
+      return false
+    } catch {
+      print_errno(filename, name, error.code)
       return true
     }
+  }
 
-    var buf = Array(repeating: UInt8(0), count: res2)
-    let res = fgetxattr(fd, name, &buf, res2, 0, 0);
-    if (res == -1) {
-      print_errno(filename, name, errno)
+  /// Applies `iterator_func` to each of the attributes.  Returns true if there was an error.
+  func iterate_all_attributes(_ path : FilePath, _ filename : String, _ iterator_func : (FilePath, String, String) -> Bool) -> Bool {
+    let names : [String]
+    do {
+      names = try attributeNames(of: path, follow: !options.sflag)
+    } catch {
+      print_errno(filename, nil, error.code)
       return true
     }
-    print_one_xattr(filename, name, buf)
-    return false
+    var failed = false
+    for n in names {
+      if iterator_func(path, filename, n) { failed = true }
+    }
+    return failed
   }
 
-  func list_all_attributes(_ fd : Int32, _ filename : FilePath) -> Bool {
-    return iterate_all_attributes(fd, filename, read_attribute);
+  func list_all_attributes(_ path : FilePath, _ filename : String) -> Bool {
+    iterate_all_attributes(path, filename, read_attribute)
   }
 
-  func delete_attribute(_ fd : Int32, _ filename : FilePath, _ name : String) -> Bool {
-    if (fremovexattr(fd, name, 0) == -1) {
-      let saved_errno = errno;
+  func delete_attribute(_ path : FilePath, _ filename : String, _ name : String) -> Bool {
+    do {
+      try removeAttribute(of: path, named: name, follow: !options.sflag)
+      return false
+    } catch {
       // Don't print ENOATTR errors when deleting recursively
-      if (!options.rflag || (saved_errno != ENOATTR)) {
-        print_errno(filename, name, saved_errno)
+      if !options.rflag || error.code != noSuchAttribute {
+        print_errno(filename, name, error.code)
         return true
       }
+      return false
     }
-    return false
   }
 
-  func clear_all_attributes(_ fd : Int32, _ filename : FilePath) -> Bool {
-    return iterate_all_attributes(fd, filename, delete_attribute);
+  func clear_all_attributes(_ path : FilePath, _ filename : String) -> Bool {
+    iterate_all_attributes(path, filename, delete_attribute)
   }
 
+  /// The bytes a string of hex digits stands for.
+  ///
+  /// As the system's xattr does: white space is skipped, and what is not a hex digit counts as zero.
   func hex_to_ascii_value(_ hexstr : String) -> [UInt8] {
-
-    let buf = (hexstr.filter { !$0.isWhitespace }).compactMap { UInt8(String($0), radix: 16) }
-
+    let b = Array(hexstr.utf8)
+    let len = b.count + (b.count % 2)
     var res = [UInt8]()
-    for i in stride(from: 0, to: buf.count, by: 2) {
-      if i+1 < buf.count {
-        res.append( buf[i]*16 + buf[i+1] )
-      } else {
-        res.append( buf[i] )
+    var i = 0
+    while i < b.count && i <= len {
+      if b[i] == 32 || (b[i] >= 9 && b[i] <= 13) {
+        i += 1
+        continue
       }
+      var v = 0
+      var n = 0
+      while n < 2, i + n < b.count, let d = Character(UnicodeScalar(b[i + n])).hexDigitValue {
+        v = v * 16 + d
+        n += 1
+      }
+      res.append(UInt8(v))
+      i += 2
     }
-
     return res
   }
 
-  func write_attribute(_ fd : Int32, _ filename : FilePath, _ name : String, _ value : String) -> Bool {
- //   const char *actual_value = NULL;
-//    char *buf = NULL;
-//    size_t len = 0;
-
-    let actual_value : [UInt8] = options.xflag ? hex_to_ascii_value(value) : value.utf8CString.map { UInt8(bitPattern: $0) }
-
-    if (fsetxattr(fd, name, actual_value, actual_value.count, 0, 0) == -1) {
-      print_errno(filename, nil, errno)
+  func write_attribute(_ path : FilePath, _ filename : String, _ name : String, _ value : String) -> Bool {
+    let actual_value = options.xflag ? hex_to_ascii_value(value) : Array(value.utf8)
+    do {
+      try setAttribute(of: path, named: name, to: actual_value, follow: !options.sflag)
+      return false
+    } catch {
+      print_errno(filename, nil, error.code)
       return true
     }
-    return false
   }
 
-  func process_one_path(_ filename : FilePath, _ name : String, _ value : String) -> Bool {
-    var sb = stat()
-    var is_link = false
+  // MARK: files
 
-    var status = 0
-
-//    DIR *dir = NULL;
-
-    var oflags = O_RDONLY
-    if options.sflag {
-      oflags |= O_SYMLINK
-    }
+  /// Does what was asked to one file, and to what is below it if it is a directory and the command is recursive.
+  /// Returns true if there was an error.
+  func process_one_path(_ filename : String, _ name : String, _ value : String) -> Bool {
+    let path = FilePath(filename)
+    var failed = false
 
     // First, we lstat() the path to find out if it's a symlink
+    let is_link : Bool
+    let is_directory : Bool
     do {
-      let fmd = try filename.stat(followTargetSymlink: false)
-      is_link = fmd.type == .symbolicLink
-    } catch(let e) {
-      print_errno(filename, nil, e.rawValue)
-    }
-
-    // Note: this follows symlinks unless sflag = 1
-    let fd = open(filename.string, oflags);
-    if fd == -1 {
-      print_errno(filename, nil, errno)
+      let st = try path.stat(followTargetSymlink: false)
+      is_link = st.type == .symbolicLink
+      is_directory = st.type == .directory
+    } catch {
+      print_errno(filename, nil, error.rawValue)
       return true
     }
 
-    defer { close(fd) }
-
-    if (fstat(fd,&sb) == -1) {
-      print_errno(filename, nil, errno)
-      return true
-    }
-
-    if options.rflag && !is_link && S_ISDIR(sb.st_mode) {
-//      struct dirent *dirent = NULL;
-      let dir = fdopendir(fd);
-      if (dir == nil) {
-        print_errno(filename, nil, errno)
+    // Note: this follows symlinks unless sflag is set
+    if !options.sflag {
+      do {
+        let fd = try FileDescriptor.open(path, .readOnly)
+        try? fd.close()
+      } catch {
+        print_errno(filename, nil, (error as? Errno ?? .ioError).rawValue)
         return true
       }
+    }
 
-      defer  { closedir(dir) }
-      while true {
-        let dirent = readdir(dir)
-        guard let dirent else { return status == 1 }
-        // let dnam : String = dirent.pointee.d_name
-
-        let dnam = withUnsafePointer(to: dirent.pointee.d_name) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX)) {
-                String(cString: $0)
-            }
-        }
-
-        if dnam == "." || dnam == ".." {
-          continue;
-        }
-
-        let dir_path = filename.appending(dnam)
-        if process_one_path(dir_path, name, value) {
-          status = 1
-        }
+    if options.rflag && !is_link && is_directory {
+      let entries : [String]
+      do {
+        entries = try path.listDirectory()
+      } catch {
+        print_errno(filename, nil, error.code)
+        return true
+      }
+      for e in entries {
+        if process_one_path("\(filename)/\(e)", name, value) { failed = true }
       }
     }
 
+    let result : Bool
     if options.wflag {
-      return write_attribute(fd, filename, name, value);
+      result = write_attribute(path, filename, name, value)
     } else if options.dflag {
-      return delete_attribute(fd, filename, name)
+      result = delete_attribute(path, filename, name)
     } else if options.cflag {
-      return clear_all_attributes(fd, filename);
+      result = clear_all_attributes(path, filename)
     } else if options.pflag {
-      return read_attribute(fd, filename, name);
+      result = read_attribute(path, filename, name)
     } else {
-      return list_all_attributes(fd, filename);
+      result = list_all_attributes(path, filename)
     }
+    return failed || result
   }
+
+  // MARK: options
 
   let long_opts: [LongOption] = [
     .init("help", .no_argument),
   ]
 
-
-
   func parseOptions() async throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
-    //    while ((ch = getopt(argc, argv, "HLPRfhvx")) != -1)
     let go = BSDGetopt_long("hclrspwdvx", long_opts)
-    while let (k,_) = try go.getopt_long() {
+    while true {
+      let next : (String, String?)?
+      do {
+        next = try go.getopt_long()
+      } catch {
+        // getopt_long() has found something it doesn't understand: say so, then the usage
+        try? FileDescriptor.standardError.writeAllBytes(Array("\(error.message)\n".utf8))
+        usageExit(1, [])
+      }
+      guard let (k, _) = next else { break }
       switch k {
-
-
-          /*          prgname = basename((char *)argv[0]);
-           if (!prgname) {
-           prgname = argv[0];
-           }
-           */
-
         case "help", "h":
-          var stderr = FileDescriptor.standardError
-          print(usage, to: &stderr)
-        case "c":
-          opts.cflag = true
+          usageExit(0)
+        case "c", "p", "w", "d":
           if let m = opts.main_opt, m != k {
-            throw CmdErr(1, "Cannot specify -\(k) with -\(m)")
+            usageExit(1, Array("Cannot specify -\(k) with -\(m)".utf8))
           }
           opts.main_opt = k
-          opts.req_args = 1
+          switch k {
+            case "c": opts.cflag = true; opts.req_args = 1
+            case "p": opts.pflag = true; opts.req_args = 2
+            case "w": opts.wflag = true; opts.req_args = 3
+            default: opts.dflag = true; opts.req_args = 2
+          }
         case "l":
           opts.lflag = true
         case "r":
           opts.rflag = true
         case "s":
           opts.sflag = true
-        case "p":
-          opts.pflag = true
-          if let m = opts.main_opt, m != k {
-            throw CmdErr(1, "Cannot specify -\(k) with -\(m)")
-          }
-          opts.main_opt = k
-          opts.req_args = 2
-
-        case "w":
-          opts.wflag = true
-          if let m = opts.main_opt, m != k {
-            throw CmdErr(1, "Cannot specify -\(k) with -\(m)")
-          }
-          opts.main_opt = k
-          opts.req_args = 3
-
-        case "d":
-          opts.dflag = true
-          if let m = opts.main_opt, m != k {
-            throw CmdErr(1, "Cannot specify -\(k) with -\(m)")
-          }
-          opts.main_opt = k
-          opts.req_args = 2
-
         case "v":
           opts.vflag = true
         case "x":
           opts.xflag = true
-        case "?":
-          // getopt_long() will print an error message when it fails to parse
-          throw CmdErr(1)
         default:
-          throw CmdErr(1)
+          usageExit(1, [])
       }
     }
     opts.args = go.remaining
 
     if opts.lflag && (opts.wflag || opts.dflag) {
-      throw CmdErr(1, "-l is not allowed with -w or -d")
+      usageExit(1, Array("-l is not allowed with -w or -d".utf8))
     }
 
     if opts.main_opt == nil {
@@ -451,7 +391,10 @@ options:
     }
 
     if opts.args.count < opts.req_args {
-      throw CmdErr(1, "Not enough arguments for option -\(opts.main_opt!). Expected at least \(opts.req_args) but got \(opts.args.count)")
+      // (with no main option, the system names the option with the byte 0xFF)
+      let which : [UInt8] = opts.main_opt.map { Array($0.utf8) } ?? [0xFF]
+      usageExit(1, Array("Not enough arguments for option -".utf8) + which
+                + Array(". Expected at least \(opts.req_args) but got \(opts.args.count)".utf8))
     }
 
     if opts.pflag || opts.wflag || opts.dflag {
@@ -467,19 +410,14 @@ options:
   }
 
   func runCommand() async throws(CmdErr) {
-    // nfiles = (argc - argind);
-    var status = 0
-
+    var failed = false
     for filename in options.args {
-      if process_one_path(FilePath(filename), options.attr_name, options.attr_value) {
-        status = 1
+      if process_one_path(filename, options.attr_name, options.attr_value) {
+        failed = true
       }
     }
-
-    if status == 1 {
+    if failed {
       throw CmdErr(1, "")
     }
   }
 }
-
-

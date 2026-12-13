@@ -33,64 +33,54 @@
  */
 
 import CMigration
-import Darwin
 
 @main struct touch : ShellCommand {
 
   struct CommandOptions {
-    var ts = (timespec(), timespec())
+    /// The times to set: the access time, and the modification time
+    var ts : (FileTime, FileTime) = (.now, .now)
     var atflag = false
     var Aflag = 0
     var aflag = false
     var cflag = false
     var mflag = false
-    var timese = false
     var args : [String] = []
     var timeset = false
   }
-
-  // ch, fd, len, rval, timeset;
-  //	char *p;
-  //	char *myname;
-
-  //	myname = basename(argv[0]);
 
   var options : CommandOptions!
 
   func parseOptions() async throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
 
-    options.ts.0.tv_sec = 0
-    options.ts.1.tv_sec = 0
-    options.ts.0.tv_nsec = Int(UTIME_NOW)
-    options.ts.1.tv_nsec = Int(UTIME_NOW)
+    options.ts = (.now, .now)
 
     let go = BSDGetopt("A:acd:fhmr:t:")
     while let (k,v) = try go.getopt() {
       switch k {
         case "A":
-          options.Aflag = Int(timeoffset(v))
+          options.Aflag = timeoffset(v)
         case "a":
           options.aflag = true
         case "c":
           options.cflag = true
         case "d":
           options.timeset = true
-          options.ts = stime_darg(v);
+          options.ts = timePair(stime_darg(v))
         case "f":
           /* No-op for compatibility. */
-          break;
+          break
         case "h":
           options.cflag = true
-          options.atflag = AT_SYMLINK_NOFOLLOW != 0
+          options.atflag = true
         case "m":
           options.mflag = true
         case "r":
           options.timeset = true
-          options.ts = stime_file(v)
+          options.ts = timePair(stime_file(v))
         case "t":
           options.timeset = true
-          options.ts = stime_arg1(v)
+          options.ts = timePair(stime_arg1(v))
         default:
           throw CmdErr(1)
       }
@@ -109,13 +99,13 @@ import Darwin
          * time.  God knows why, but it means that we can set
          * that time once and for all here.
          */
-        if options.aflag {
-          options.ts.0.tv_sec += options.Aflag
+        if options.aflag, case .time(let t) = options.ts.0 {
+          options.ts.0 = .time(t + options.Aflag)
         }
-        if options.mflag {
-          options.ts.1.tv_sec += options.Aflag
+        if options.mflag, case .time(let t) = options.ts.1 {
+          options.ts.1 = .time(t + options.Aflag)
         }
-        options.Aflag = 0		/* done our job */
+        options.Aflag = 0    /* done our job */
       }
     } else {
       /*
@@ -124,10 +114,10 @@ import Darwin
        * specification, otherwise use the current time.
        */
       if options.args.count > 1 {
-        let p = options.args[0].prefix { $0.isNumber }
-        if p.count == 8 || p.count == 10 {
+        let p = options.args[0]
+        if (p.utf8.count == 8 || p.utf8.count == 10) && p.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
           options.timeset = true
-          options.ts = stime_arg2(String(p), p.count == 10)
+          options.ts = timePair(stime_arg2(p, p.utf8.count == 10))
           options.args.removeFirst()
         }
       }
@@ -136,10 +126,10 @@ import Darwin
     }
 
     if !options.aflag {
-      options.ts.0.tv_nsec = Int(UTIME_OMIT)
+      options.ts.0 = .omit
     }
     if !options.mflag {
-      options.ts.1.tv_nsec = Int(UTIME_OMIT)
+      options.ts.1 = .omit
     }
 
     if options.args.isEmpty {
@@ -152,43 +142,39 @@ import Darwin
     return options
   }
 
-  var DEFFILEMODE = (S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH)
-
   func runCommand() async throws(CmdErr) {
-    var rval : Int32 = 0
-    var sb = stat()
+    var rval = false
     for argv in options.args {
+      let path = FilePath(argv)
+      var sb : Stat
+
       /* See if the file exists. */
-      if (fstatat(AT_FDCWD, argv, &sb, options.atflag ? 1 : 0) != 0) {
-        if (errno != ENOENT) {
-          rval = 1;
-          warn(argv)
-          continue;
+      do {
+        sb = try path.stat(followTargetSymlink: !options.atflag)
+      } catch {
+        if error.rawValue != Errno.noSuchFileOrDirectory.rawValue {
+          rval = true
+          warnc(error.rawValue, argv)
+          continue
         }
-        if !options.cflag {
+        if options.cflag {
+          continue
+        }
 
-          /* Create the file. */
-          let fd = open(argv, O_WRONLY | O_CREAT, DEFFILEMODE);
+        /* Create the file. */
+        do {
+          let fd = try FileDescriptor.open(path, .writeOnly, options: [.create],
+                                           permissions: FilePermissions(rawValue: 0o666))
+          defer { try? fd.close() }
+          sb = try fd.stat()
+        } catch {
+          rval = true
+          warnc((error as? Errno)?.rawValue ?? (error as? POSIXErrno)?.code ?? Errno.ioError.rawValue, argv)
+          continue
+        }
 
-          /*
-           * See rdar://problem/69195889 -- don't leak
-           * fd on failure.
-           */
-          let cfail = fd == -1 || fstat(fd, &sb) != 0;
-          if fd != -1 {
-            close(fd)
-          }
-          if cfail {
-            rval = 1;
-            warn(argv);
-            continue;
-          }
-
-          /* If using the current time, we're done. */
-          if (!options.timeset) {
-            continue;
-          }
-        } else {
+        /* If using the current time, we're done. */
+        if !options.timeset {
           continue
         }
       }
@@ -201,221 +187,184 @@ import Darwin
        */
       if options.Aflag != 0 {
         if options.aflag {
-          ts.0 = sb.st_atim
-          ts.0.tv_sec += options.Aflag
+          ts.0 = .time(DateTime(sb.st_atim) + options.Aflag)
         }
         if options.mflag {
-          ts.1 = sb.st_mtim
-          ts.1.tv_sec += options.Aflag
+          ts.1 = .time(DateTime(sb.st_mtim) + options.Aflag)
         }
       }
 
-      if utimensat(AT_FDCWD, argv, &ts.0, options.atflag ? 1 : 0) == 0 {
-        continue;
+      do {
+        try path.setTimes(modified: ts.1, accessed: ts.0, followTargetSymlink: !options.atflag)
+      } catch {
+        rval = true
+        warnc(error.code, argv)
       }
-
-      rval = 1;
-      warn(argv)
     }
-    exit(rval);
+    if rval {
+      throw CmdErr(1, "")
+    }
   }
 
-  func ATOI2(_ ar : inout String) -> Int32 {
-    let k = Int32(ar.prefix(2))
-    ar.removeFirst(2)
-    return k ?? 0
+  /// The two times, access and modification, as times to set.
+  func timePair(_ t : (DateTime, DateTime)) -> (FileTime, FileTime) {
+    (.time(t.0), .time(t.1))
   }
 
-  //    #define	ATOI2(ar)	((ar)[0] - '0') * 10 + ((ar)[1] - '0'); (ar) += 2;
+  /// The two digits at `index` in `b`, taken (as the C code did) as `10 * (first - '0') + (second - '0')`
+  /// whatever the characters are.
+  func atoi2(_ b : [UInt8], _ index : inout Int) -> Int {
+    let v = (Int(b[index]) - 48) * 10 + (Int(b[index + 1]) - 48)
+    index += 2
+    return v
+  }
 
-  func stime_arg1(_ argx : String) -> (timespec, timespec) {
-//    time_t now;
-//    struct tm *t;
-//    char *p;
-    var yearset : Int32 = 0
+  /// The current time as calendar fields in the local time zone.
+  func localNow() -> POSIXtime {
+    guard let t = POSIXtime(local: DateTime()) else { err(1, "localtime") }
+    return t
+  }
+
+  /// The moment for the fields (as local time, or UTC), or nil if there isn't one.
+  func instant(_ fields : POSIXtime, utc : Bool = false) -> DateTime? {
+    var t = fields
+    t.isDST = nil    /* Figure out DST. */
+    return utc ? t.normalizeUTC() : t.normalizeLocal()
+  }
+
+  func stime_arg1(_ argx : String) -> (DateTime, DateTime) {
     var arg = argx
-    var now = time(nil)
-    var tvp = (timespec(), timespec())
-    let tt = localtime(&now)
-    if tt == nil {
-      err(1, "localtime")
-    }
-
-    var t = tt!.pointee
+    var t = localNow()
 
     /* [[CC]YY]MMDDhhmm[.SS] */
 
-    t.tm_sec = 0
+    t.second = 0
     if let p = arg.firstIndex(of: ".") {
-      var pp = String(arg[arg.index(after: p)...])
+      let pp = Array(arg[arg.index(after: p)...].utf8)
       if pp.count == 2 {
-        t.tm_sec = ATOI2(&pp)
+        var i = 0
+        t.second = atoi2(pp, &i)
         arg = String(arg[..<p])
       } else {
-        errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]");
+        errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
       }
     }
-    yearset = 0
-    switch(arg.count) {
-      case 12:			/* CCYYMMDDhhmm */
-        t.tm_year = ATOI2(&arg)
-        t.tm_year *= 100
-        yearset = 1
-        fallthrough
-      case 10:			/* YYMMDDhhmm */
-        if yearset != 0 {
-          yearset = ATOI2(&arg)
-          t.tm_year += yearset
-        } else {
-          yearset = ATOI2(&arg)
-          if yearset < 69 {
-            t.tm_year = yearset + 2000
-          }
-          else {
-            t.tm_year = yearset + 1900
-          }
-        }
-        t.tm_year -= 1900	/* Convert to UNIX time. */
-        fallthrough
-      case 8:				/* MMDDhhmm */
-        t.tm_mon = ATOI2(&arg)
-        t.tm_mon -= 1		/* Convert from 01-12 to 00-11 */
-        t.tm_mday = ATOI2(&arg);
-        t.tm_hour = ATOI2(&arg);
-        t.tm_min = ATOI2(&arg);
+    let b = Array(arg.utf8)
+    var i = 0
+    switch b.count {
+      case 12:      /* CCYYMMDDhhmm */
+        let cc = atoi2(b, &i)
+        t.year = cc * 100 + atoi2(b, &i)
+      case 10:      /* YYMMDDhhmm */
+        let yy = atoi2(b, &i)
+        t.year = yy < 69 ? yy + 2000 : yy + 1900
+      case 8:       /* MMDDhhmm */
+        break
       default:
-        errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]");
+        errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
     }
+    t.month = atoi2(b, &i)
+    t.day = atoi2(b, &i)
+    t.hour = atoi2(b, &i)
+    t.minute = atoi2(b, &i)
 
-    t.tm_isdst = -1		/* Figure out DST. */
-    tvp.0.tv_sec = mktime(&t)
-    tvp.1.tv_sec = tvp.0.tv_sec
-    /// Ha Ha Ha -- the tests use a time which is -1 -- registers as an error
-    if tvp.0.tv_sec != -1 {
-      tvp.0.tv_nsec = 0
-      tvp.1.tv_nsec = 0
-      return tvp
+    guard let when = instant(t) else {
+      errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
     }
-    errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
-//    return tvp
+    return (when, when)
   }
 
-  func stime_arg2(_ argx : String, _ year : Bool) -> (timespec, timespec) {
-//    time_t now;
-//    struct tm *t;
-    var arg = argx
-    var now = time(nil)
-    let tt = localtime(&now)
-    var tvp = (timespec(), timespec() )
-
-    if tt == nil {
-      err(1, "localtime");
-    }
-    var t = tt!.pointee
-    t.tm_mon = ATOI2(&arg)		/* MMDDhhmm[yy] */
-    t.tm_mon -= 1			/* Convert from 01-12 to 00-11 */
-    t.tm_mday = ATOI2(&arg)
-    t.tm_hour = ATOI2(&arg)
-    t.tm_min = ATOI2(&arg)
+  func stime_arg2(_ arg : String, _ year : Bool) -> (DateTime, DateTime) {
+    let b = Array(arg.utf8)
+    var i = 0
+    var t = localNow()
+    t.month = atoi2(b, &i)    /* MMDDhhmm[yy] */
+    t.day = atoi2(b, &i)
+    t.hour = atoi2(b, &i)
+    t.minute = atoi2(b, &i)
     if year {
-      t.tm_year = ATOI2(&arg)
-      if t.tm_year < 39	{ /* support 2000-2038 not 1902-1969 */
-        t.tm_year += 100
-      }
+      let yy = atoi2(b, &i)
+      t.year = yy < 39 ? yy + 2000 : yy + 1900    /* support 2000-2038 not 1902-1969 */
     }
 
-    t.tm_isdst = -1		/* Figure out DST. */
-    tvp.0.tv_sec = mktime(&t)
-    tvp.1.tv_sec = tvp.0.tv_sec
-    if tvp.0.tv_sec == -1 {
+    guard let when = instant(t) else {
       errx(1, "out of range or illegal time specification: MMDDhhmm[yy]")
     }
-
-    tvp.0.tv_nsec = 0
-    tvp.1.tv_nsec = 0
-    return tvp
+    return (when, when)
   }
 
-  func stime_darg(_ arg : String) -> (timespec, timespec) {
-    var t = tm()
-    t.tm_sec = 0
+  func stime_darg(_ arg : String) -> (DateTime, DateTime) {
+    let bad = "out of range or illegal time specification: YYYY-MM-DDThh:mm:SS[.frac][tz]"
 
-//    const char *fmt, *colon;
-//    char *p;
-//    int val, isutc = 0;
+    /* there must be two colons */
+    guard arg.filter({ $0 == ":" }).count >= 2 else { errx(1, bad) }
+
+    let fmt = arg.contains("T") ? "%Y-%m-%dT%H:%M:%S" : "%Y-%m-%d %H:%M:%S"
+    guard let (parsed, rest) = POSIXtime.parse(arg, format: fmt, base: POSIXtime(year: 1970, month: 1, day: 1)) else {
+      errx(1, bad)
+    }
+    var remainder = rest
+    var nanoseconds = 0
+
+    /* POSIX: must have at least one digit after dot */
+    if remainder.first == "." || remainder.first == "," {
+      remainder = remainder.dropFirst()
+      let digits = remainder.prefix { $0 >= "0" && $0 <= "9" }
+      if digits.isEmpty { errx(1, bad) }
+      // only nine digits count
+      let nine = (digits.prefix(9) + String(repeating: "0", count: max(0, 9 - digits.count)))
+      nanoseconds = Int(nine) ?? 0
+      remainder = remainder.dropFirst(digits.count)
+    }
 
     var isutc = false
-    var tvp = (timespec(), timespec() )
-    tvp.0.tv_nsec = 0
-    t.tm_isdst = -1
-    let colon = arg.firstIndex(of: ":")
-    if !(colon == nil || arg[arg.index(after: colon!)...].firstIndex(of: ":") == nil) {
-      let fmt = arg.firstIndex(of: "T") != nil ? "%Y-%m-%dT%H:%M:%S" :
-      "%Y-%m-%d %H:%M:%S";
-      let p = strptime(arg, fmt, &t)
-      if let p {
-        /* POSIX: must have at least one digit after dot */
-        var pp = String(cString: p)
-        if pp.hasPrefix(".") || pp.hasPrefix(",") {
-          pp.removeFirst()
-          let zz = pp.prefix { $0.isNumber }
-          if !zz.isEmpty, let kk = Double("0."+zz) {
-              tvp.0.tv_nsec = Int(kk * 1_000_000_000)
-          } else {
-            errx(1, "out of range or illegal time specification: YYYY-MM-DDThh:mm:SS[.frac][tz]");
-          }
-        }
-        if arg.hasSuffix("Z") {
-          isutc = true
-        }
-        if pp.isEmpty {
-          tvp.0.tv_sec = isutc ? timegm(&t) : mktime(&t);
-          tvp.1 = tvp.0
-          return tvp
-        }
-      }
+    if remainder == "Z" {
+      isutc = true
+      remainder = ""
     }
-//  bad:
-    errx(1, "out of range or illegal time specification: YYYY-MM-DDThh:mm:SS[.frac][tz]");
-//    return tvp
+    guard remainder.isEmpty, var when = instant(parsed, utc: isutc) else { errx(1, bad) }
+    when.nanosecs = nanoseconds
+    return (when, when)
   }
 
   /* Calculate a time offset in seconds, given an arg of the format [-]HHMMSS. */
-  func timeoffset(_ argx : String) -> Int32 {
-    var arg = argx
-    var offset : Int32 = 0
-    let isneg = arg.hasPrefix("-")
+  func timeoffset(_ argx : String) -> Int {
+    var arg = Array(argx.utf8)
+    var offset = 0
+    let isneg = arg.first == UInt8(ascii: "-")
     if isneg {
       arg.removeFirst()
     }
+    var i = 0
     switch arg.count {
-
-      case 6:					/* HHMMSS */
-        offset = ATOI2(&arg)
-        fallthrough
-      case 4:					/* MMSS */
-        offset = offset * 60 + ATOI2(&arg)
-        fallthrough
-      case 2:					/* SS */
-        offset = offset * 60 + ATOI2(&arg)
-
-      default:        /* invalid */
-        errx(1, "Invalid offset spec, must be [-][[HH]MM]SS");
+      case 6:          /* HHMMSS */
+        offset = atoi2(arg, &i)
+        offset = offset * 60 + atoi2(arg, &i)
+        offset = offset * 60 + atoi2(arg, &i)
+      case 4:          /* MMSS */
+        offset = atoi2(arg, &i)
+        offset = offset * 60 + atoi2(arg, &i)
+      case 2:          /* SS */
+        offset = atoi2(arg, &i)
+      default:         /* invalid */
+        errx(1, "Invalid offset spec, must be [-][[HH]MM]SS")
     }
     return isneg ? -offset : offset
   }
 
-  func stime_file(_ fname : String) -> (timespec, timespec) {
-    var sb = stat()
-    if stat(fname, &sb) < 0 {
-      err(1, fname)
+  func stime_file(_ fname : String) -> (DateTime, DateTime) {
+    do {
+      let sb = try FilePath(fname).stat(followTargetSymlink: true)
+      return (DateTime(sb.st_atim), DateTime(sb.st_mtim))
+    } catch {
+      warnc(error.rawValue, fname)
+      exit(1)
     }
-    return (sb.st_atim, sb.st_mtim)
   }
 
   var usage : String { get { """
 usage: \(programName) [-A [-][[hh]mm]SS] [-achm] [-r file] [-t [[CC]YY]MMDDhhmm[.SS]]
-                      [-d YYYY-MM-DDThh:mm:SS[.frac][tz]] file ...
+       [-d YYYY-MM-DDThh:mm:SS[.frac][tz]] file ...
 """
   }
   }

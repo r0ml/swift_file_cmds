@@ -33,7 +33,7 @@
  */
 
 import CMigration
-import Darwin   // FIXME: clonefile, fcopyfile, mkfifo, mknod, fchown, fchflags, futimens, F_PREALLOCATE await CMigration wrappers
+import Darwin   // FIXME: clonefile, fcopyfile, mkfifo, mknod, fchown, fchflags, F_PREALLOCATE await CMigration wrappers
 
 func cp_pct(_ x : Int, _ y : Int) -> Int {
   return y == 0 ? 0 : 100 * x / y
@@ -460,12 +460,16 @@ extension cp {
 
     var fsmode = fs.permissions
 
-    // FIXME: FilePath.setTimes and FileDescriptor.setTimes pass the times to utimensat(2) in the wrong order
-    var tspec : [timespec] = [fs.st_atim, fs.st_mtim]
-    let timesResult = fd != nil ? futimens(fd!.rawValue, &tspec) :
-      utimensat(AT_FDCWD, target.string, &tspec, islink ? AT_SYMLINK_NOFOLLOW : 0)
-    if timesResult != 0 {
-      warnc(errno, "utimensat: \(target)")
+    let accessed = FileTime.time(DateTime(fs.st_atim))
+    let modified = FileTime.time(DateTime(fs.st_mtim))
+    do {
+      if let fd {
+        try fd.setTimes(modified: modified, accessed: accessed)
+      } else {
+        try target.setTimes(modified: modified, accessed: accessed, followTargetSymlink: !islink)
+      }
+    } catch {
+      warnc(error.code, "utimensat: \(target)")
       rval = true
     }
 

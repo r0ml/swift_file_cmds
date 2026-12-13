@@ -60,14 +60,8 @@ import CMigration
    ++p;
    */
 
+  // (the BSD `sum` command, which is this one run under another name, is its own command: see Sources/sum)
   func parseOptions() throws(CmdErr) -> CommandOptions {
-    // FIXME: split the command
-    /*    if (!strcmp(p, "sum")) {
-     cfncn = csum1;
-     pfncn = psum1;
-     ++argv;
-     } else {
-     */
     var options = CommandOptions()
     let go = BSDGetopt("o:")
     while let (k,v) = try go.getopt() {

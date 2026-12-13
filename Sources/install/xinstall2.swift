@@ -321,7 +321,7 @@ extension xinstall {
      */
     let tsb = (DateTime(cc.from_sb.st_mtim), DateTime(cc.from_sb.st_atim) )
     if options.dopreserve && !cc.files_match && !cc.devnull {
-      try? to_name.setTimes(modified: cc.from_sb.st_mtim, accessed: cc.from_sb.st_atim)
+      try? to_name.setTimes(modified: .time(DateTime(cc.from_sb.st_mtim)), accessed: .time(DateTime(cc.from_sb.st_atim)))
     }
 
     guard let to_sb = try? cc.to_fd.stat() else {
@@ -585,7 +585,7 @@ extension xinstall {
          * Need to preserve target file times, though.
          */
         if to_sb.linkCount != 1 {
-          try? tempfile.setTimes(modified: to_sb.st_mtim, accessed: to_sb.st_atim )
+          try? tempfile.setTimes(modified: .time(DateTime(to_sb.st_mtim)), accessed: .time(DateTime(to_sb.st_atim)))
         } else {
           files_match = true
           unlink(tempfile.string)

@@ -59,7 +59,7 @@ extension gzip {
     defer { try? inx.close() }
 
     //    bzero(&isb, sizeof(isb));
-    guard let isb = try? inx.stat(followTargetSymlink: true) else {
+    guard let isb = try? inx.stat() else {
       maybe_warn("couldn't stat: \(file)")
       return nil
     }
@@ -135,7 +135,7 @@ extension gzip {
     }
 */
     
-    guard let osb = try? out.stat(followTargetSymlink: true) else {
+    guard let osb = try? out.stat() else {
       maybe_warn("couldn't stat: \(outfile)")
       return size
     }

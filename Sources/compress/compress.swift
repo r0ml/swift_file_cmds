@@ -416,7 +416,7 @@ import CMigration
     var permissions = fsx.permissions
 
     do {
-      try name.setTimes(modified: fsx.st_mtim, accessed: fsx.st_atim)
+      try name.setTimes(modified: .time(DateTime(fsx.st_mtim)), accessed: .time(DateTime(fsx.st_atim)))
     } catch {
       warnc(error.code, "utimensat: \(name)")
     }

@@ -70,8 +70,10 @@ struct touchTest : ShellTest {
     #expect(m4.st_mtim.timeInterval == -2)
     rm(foo)
 
-    // the time specification winds up being "-1" -- which registers as an error
-    try await run(status: 1, error: /out of range/, args: ["-t", "196912312359.59", foo], env: ["TZ":"UTC"])
+    // the time specification winds up being "-1" -- which the system's touch accepts
+    try await run(args: ["-t", "196912312359.59", foo], env: ["TZ":"UTC"])
+    let m5 = try foo.stat(followTargetSymlink: true)
+    #expect(m5.st_mtim.timeInterval == -1)
     rm(foo)
 
     try await run(args: ["-d1969-12-31T23:59:58", foo], env: ["TZ":"UTC"])
