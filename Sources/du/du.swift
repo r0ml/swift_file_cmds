@@ -265,9 +265,10 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
 
     var rval = 0
     let links = LinkTracker()
-    // What each level of the walk has added up so far: entry `n` is for the directory at level `n - 1`, and so
-    // entry 0 is for the parent of the arguments.
-    var totals = [0]
+
+    // What has been added up so far is kept in each entry's `number` (as the C does with fts_number); the
+    // parent of the arguments (the walk's own root entry) holds the grand total.
+    var savednumber = 0
 
     do {
       let fts = try FTSWalker(path: options.args, options: options.ftsoptions, sort: nil)
@@ -277,7 +278,6 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
         let level = p.level
         if level == 0 { root = p.path }
         let path = displayPath(p.path, root: root, level: level)
-        while totals.count <= level + 1 { totals.append(0) }
 
         switch p.info {
           case .D:			/* Ignore. */
@@ -292,9 +292,9 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
             let curblocks = options.Aflag ?
             howmany(Int(p.statp.size), options.cblocksize) :
             howmany(Int(p.statp.blocksAllocated), options.cblocksize)
-            let number = totals[level + 1] + curblocks
-            totals[level + 1] = 0
-            totals[level] += number
+            let number = p.number + curblocks
+            p.number = number
+            if var parent = p.parent { parent.number += number }
 
             if level <= options.depth && options.threshold <=
                 options.threshold_sign * howmany(number * options.cblocksize, options.blocksize) {
@@ -336,8 +336,9 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
               report(curblocks, path)
             }
 
-            totals[level] += curblocks
+            if var parent = p.parent { parent.number += curblocks }
         }
+        savednumber = p.parent?.number ?? 0
       }
     } catch {
       throw CmdErr(1, "fts_read: \(error.localizedDescription)")
@@ -346,7 +347,6 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
     xo_close_list("paths")
 
     if options.cflag {
-      let savednumber = totals[0]
       if options.hflag > 0 {
         xo_emit("{:total-blocks/%s}\ttotal\n", humanize(savednumber))
       } else {

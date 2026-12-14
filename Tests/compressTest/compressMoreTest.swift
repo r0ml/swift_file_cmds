@@ -8,14 +8,14 @@ import Darwin
 /// `uncompress` and `zcat` are `compress -d` and `compress -dc`.
 struct compressMoreTest : ShellTest {
   var cmd = "compress"
-  var suiteBundle = "compressTest"
+  var suiteBundle = "file_cmds_compressTest"
 
   let usage = "usage: compress [-cfv] [-b bits] [file ...]\n"
 
   /// A short text and its compressed form.
   let text = "hello world hello world hello world\n"
-  let textZ : [UInt8] = [0x1f, 0x9d, 0x90, 0x68, 0xca, 0xb0, 0x61, 0xf3, 0x06, 0xc4, 0x9d, 0x37, 0x72, 0xd8, 0x90, 0x01,
-                         0x11, 0x70, 0x60, 0xc1, 0x83, 0x09, 0x17, 0x36, 0x24, 0x68, 0x10, 0xa1, 0x42, 0x05]
+  /// What the system's `compress` makes of `text` (a file in Resources, as are the others used below).
+  var textZ : [UInt8] { (try? inFile("text.Z").readAllBytes()) ?? [] }
 
   /// 20000 bytes that compress to 1136.
   var big : [UInt8] { Array(String(String(repeating: "hello world hello world\n", count: 1000).prefix(20000)).utf8) }
@@ -46,7 +46,8 @@ struct compressMoreTest : ShellTest {
     let z = FilePath("\(f).Z")
     defer { rm(f, z) }
     try await run(args: "-b", "12", f)
-    #expect(try bytes(z) == [0x1f, 0x9d, 0x8c, 0x61, 0x02, 0x0a, 0x1c, 0x48, 0xb0, 0xa0, 0xc1, 0x83, 0x08, 0x13, 0x02])
+    let expected = try inFile("a55-b12.Z").readAllBytes()
+    #expect(try bytes(z) == expected)
   }
 
   @Test("more bits than the format allows is an error") func tooManyBits() async throws {
@@ -80,7 +81,8 @@ struct compressMoreTest : ShellTest {
     let z = FilePath("\(f).Z")
     defer { rm(f, z) }
     try await run(args: "-f", f)
-    #expect(try bytes(z) == [0x1f, 0x9d, 0x90, 0x78, 0x00])
+    let expected = try inFile("x.Z").readAllBytes()
+    #expect(try bytes(z) == expected)
     #expect(!f.exists)
   }
 

@@ -408,8 +408,11 @@ func takeInfo() -> Bool {
       warnc(failure?.code ?? 0, p.path)
       eval = 1
     }
-    // FIXME: the C rm ends with `if (!fflag && errno != 0) err(1, "fts_read")`; FTSWalker doesn't report
-    // an error at the end of the walk.
+       // The C rm ends with `if (!fflag && errno) err(1, "fts_read")`.
+       if !options.fflag, let error = fts.error {
+         warnc(error.code, "fts_read")
+         exit(1)
+       }
   }
 
   /// Says that `path` has been removed, if -v asked for that or SIGINFO was received.
