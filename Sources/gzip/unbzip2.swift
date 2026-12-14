@@ -39,7 +39,6 @@
 /* This file is #included by gzip.c */
 
 import CMigration
-import Darwin
 import BZip2
 
 // fileprivate var inbuf = Array(repeating: UInt8(0), count: gzip.BUFLEN)
@@ -92,9 +91,9 @@ class Bzip2 {
     while ret == BZ_OK {
       gzi.check_siginfo()
       if bzs.avail_in == 0 && !end_of_file {
-        guard let n = try? inx.read(into: UnsafeMutableRawBufferPointer(start: inbuf, count: gzip.BUFLEN)) else {
+        let n = readBytes(inx.rawValue, inbuf, gzip.BUFLEN)
+        if n < 0 {
           gzi.maybe_err("read")
-          return nil
         }
         if n == 0 {
           end_of_file = true
@@ -128,11 +127,11 @@ class Bzip2 {
           }
           cold = false
           if (!gzi.options.tflag && bzs.avail_out != gzip.BUFLEN) {
-            guard let n = try? out.write( UnsafeRawBufferPointer(start: outbuf, count: gzip.BUFLEN - Int(bzs.avail_out))) else {
+            let count = gzip.BUFLEN - Int(bzs.avail_out)
+            if gzi.write_retry(out.rawValue, outbuf, count) != count {
               gzi.maybe_err("write")
-              return nil
             }
-            bytes_out += UInt(n)
+            bytes_out += UInt(count)
           }
           if (ret == BZ_STREAM_END && !end_of_file) {
             if (BZ2_bzDecompressEnd(&bzs) != BZ_OK ||
@@ -153,7 +152,7 @@ class Bzip2 {
           gzi.maybe_warnx("bzip2 out of memory")
 
         default:
-          gzi.maybe_warnx("unknown bzip2 error: %d", ret)
+          gzi.maybe_warnx("unknown bzip2 error: \(ret)")
       }
     }
 

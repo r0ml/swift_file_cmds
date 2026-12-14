@@ -6,7 +6,7 @@
  *
  * Copyright (c) 2012, 2013 SRI International
  * Copyright (c) 1987, 1993
- *  The Regents of the University of California.  All rights reserved.
+ *	The Regents of the University of California.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -34,18 +34,37 @@
  */
 
 import CMigration
-import Darwin
-import CommonCrypto
 
-let NO_ID = UInt32(0xffffffff)
+/// Quits after saying what went wrong (the error code `code`, as `errc(3)` does).
+func quit(_ status : Int, _ code : Int32, _ message : String) -> Never {
+  warnc(code, message)
+  exit(status)
+}
 
 extension xinstall {
-  /*
-   * parseid --
-   *  parse uid or gid from arg into id, returning non-zero if successful
-   */
-  func parseid(_ name : String) -> UInt? {
-    return UInt(name)
+
+  /// What `basename(3)` makes of `path`.
+  func baseName(_ path : String) -> String {
+    var b = Array(path.utf8)
+    if b.isEmpty { return "." }
+    while b.count > 1 && b.last == 0x2F { b.removeLast() }
+    if b == [0x2F] { return "/" }
+    if let slash = b.lastIndex(of: 0x2F) { b.removeSubrange(...slash) }
+    return String(decoding: b, as: UTF8.self)
+  }
+
+  /// What `dirname(3)` makes of `path`.
+  func dirName(_ path : String) -> String {
+    var b = Array(path.utf8)
+    func trimSlashes() { while b.count > 1 && b.last == 0x2F { b.removeLast() } }
+    if b.isEmpty { return "." }
+    trimSlashes()
+    if b == [0x2F] { return "/" }
+    guard let slash = b.lastIndex(of: 0x2F) else { return "." }
+    b.removeSubrange(slash...)
+    trimSlashes()
+    if b.isEmpty { return "/" }
+    return String(decoding: b, as: UTF8.self)
   }
 
   /*
@@ -54,62 +73,55 @@ extension xinstall {
    *  really do need mktemp semantics here as we will be creating a link.
    */
   func quiet_mktemp(_ template : String) -> String? {
-    guard var k = strdup(template) else {
-      fatalError("not enough memory to create filename")
+    let (r, path) = makeTemporaryFile(template)
+    guard case .opened(let fd) = r else { return nil }
+    closeDescriptor(fd)
+    let e = unlinkPath(path)
+    if e != 0 {
+      quit(EX_OSERR_CODE, e, "unlink \(path)")
     }
-    defer { free(k) }
-    let fd = mkstemp(&k)
-    if fd < 0 {
-      return nil
-    }
-    close(fd)
-    if unlink(k) == -1 {
-      err(Int(EX_OSERR), "unlink \(k)")
-    }
-    return String(cString: k)
+    return path
   }
 
   /*
    * do_link --
    *  make a hard link, obeying dorename if set
-   *  return -1 on failure
+   *  return the error code on failure, or 0
    */
-  func do_link(_ from_name : FilePath, _ to_name : FilePath, _ target_sb : Stat?) -> Int {
-    var ret = 0
+  func do_link(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) -> Int32 {
     if let target_sb {
-      let tmpl = "\(to_name.string).inst.XXXXXX"
-      /* This usage is safe. */
-      guard let tmpl = quiet_mktemp(tmpl) else {
-        err( Int(EX_OSERR), "\(tmpl): mktemp")
+      guard let tmpl = quiet_mktemp("\(to_name).inst.XXXXXX") else {
+        quit(EX_OSERR_CODE, errnoOfLastFailure(), "\(to_name).inst.XXXXXX: mktemp")
       }
-      ret = Int(link(from_name.string, tmpl))
+      var ret = hardLink(from_name, to: tmpl)
       if ret == 0 {
-        if target_sb.type == .directory && rmdir(to_name.string) == -1 {
-          unlink(tmpl)
-          err(Int(EX_OSERR), to_name.string)
+        if target_sb.kind == .directory {
+          let e = removeEmptyDirectory(to_name)
+          if e != 0 {
+            _ = unlinkPath(tmpl)
+            quit(EX_OSERR_CODE, e, to_name)
+          }
         }
-
-        if target_sb.flags.containsAny(of: NOCHANGEBITS) {
-          chflags(to_name.string, target_sb.flags.subtracting(NOCHANGEBITS).rawValue)
+        if target_sb.flags & NOCHANGEBITS != 0 {
+          _ = changeFlags(to_name, flags: target_sb.flags & ~NOCHANGEBITS)
         }
-
-        if 0 != options.verbose {
-          print("install: link \(from_name.string) -> \(to_name.string)")
+        if options.verbose {
+          print("install: link \(from_name) -> \(to_name)")
         }
-        ret = Int(rename(tmpl, to_name.string))
+        ret = renamePath(tmpl, to: to_name)
         /*
          * If rename has posix semantics, then the temporary
          * file may still exist when from_name and to_name point
          * to the same file, so unlink it unconditionally.
          */
-        unlink(tmpl)
+        _ = unlinkPath(tmpl)
       }
       return ret
     } else {
-      if 0 != options.verbose {
+      if options.verbose {
         print("install: link \(from_name) -> \(to_name)")
       }
-      return Int(link(from_name.string, to_name.string))
+      return hardLink(from_name, to: to_name)
     }
   }
 
@@ -117,41 +129,45 @@ extension xinstall {
    * do_symlink --
    *  Make a symbolic link, obeying dorename if set. Exit on failure.
    */
-  func do_symlink(_ from_name : FilePath, _ to_name : FilePath, _ target_sb : Stat?) {
+  func do_symlink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) {
     if let target_sb {
-      let tmpl = "\(to_name.string).inst.XXXXXX"
-      /* This usage is safe. */
-      guard let tmpl = quiet_mktemp(tmpl) else  {
-        err(Int(EX_OSERR), "\(tmpl): mktemp")
+      guard let tmpl = quiet_mktemp("\(to_name).inst.XXXXXX") else {
+        quit(EX_OSERR_CODE, errnoOfLastFailure(), "\(to_name).inst.XXXXXX: mktemp")
       }
 
-      if symlink(from_name.string, tmpl) == -1 {
-        err(Int(EX_OSERR), "symlink \(from_name.string) -> \(tmpl)")
+      var e = symbolicLink(from_name, at: tmpl)
+      if e != 0 {
+        quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(tmpl)")
       }
 
-      if target_sb.type == .directory && rmdir(to_name.string) == -1 {
-        unlink(tmpl)
-        err(Int(EX_OSERR), to_name.string)
+      if target_sb.kind == .directory {
+        e = removeEmptyDirectory(to_name)
+        if e != 0 {
+          _ = unlinkPath(tmpl)
+          quit(EX_OSERR_CODE, e, to_name)
+        }
       }
 
-      if target_sb.flags.containsAny(of: NOCHANGEBITS) {
-        chflags(to_name.string, target_sb.flags.subtracting(NOCHANGEBITS).rawValue)
+      if target_sb.flags & NOCHANGEBITS != 0 {
+        _ = changeFlags(to_name, flags: target_sb.flags & ~NOCHANGEBITS)
       }
 
-      if 0 != options.verbose {
-        print("install: symlink \(from_name.string) -> \(to_name.string)")
+      if options.verbose {
+        print("install: symlink \(from_name) -> \(to_name)")
       }
-      if rename(tmpl, to_name.string) == -1 {
+      e = renamePath(tmpl, to: to_name)
+      if e != 0 {
         /* Remove temporary link before exiting. */
-        unlink(tmpl)
-        err(Int(EX_OSERR), "\(to_name.string): rename")
+        _ = unlinkPath(tmpl)
+        quit(EX_OSERR_CODE, e, "\(to_name): rename")
       }
     } else {
-      if options.verbose != 0 {
-        print("install: symlink \(from_name.string) -> \(to_name.string)")
+      if options.verbose {
+        print("install: symlink \(from_name) -> \(to_name)")
       }
-      if symlink(from_name.string, to_name.string) == -1 {
-        err(Int(EX_OSERR), "symlink \(from_name.string) -> \(to_name.string)")
+      let e = symbolicLink(from_name, at: to_name)
+      if e != 0 {
+        quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(to_name)")
       }
     }
   }
@@ -160,50 +176,35 @@ extension xinstall {
    * makelink --
    *  make a link from source to destination
    */
-  func makelink(_ from_name : FilePath, _ to_name : FilePath, _ target_sb : Stat?) {
-//    char src[MAXPATHLEN], dst[MAXPATHLEN], lnk[MAXPATHLEN];
-//    char *to_name_copy, *d, *ld, *ls, *s;
-//    const char *base, *dir;
-
+  func makelink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) {
     /* Try hard links first. */
-    if options.dolink.containsAny(of: [.HARD, .MIXED ] ) {
-      if (do_link(from_name, to_name, target_sb) == -1) {
-        if options.dolink.contains(.HARD) || errno != EXDEV {
-          err(Int(EX_OSERR), "link \(from_name) -> \(to_name)")
+    if !options.dolink.isDisjoint(with: [.HARD, .MIXED]) {
+      let e = do_link(from_name, to_name, target_sb)
+      if e != 0 {
+        if options.dolink.contains(.HARD) || e != EXDEV_CODE {
+          quit(EX_OSERR_CODE, e, "link \(from_name) -> \(to_name)")
         }
       } else {
-        guard let to_sb = try? to_name.stat(followTargetSymlink: true) else {
-          err(Int(EX_OSERR), "\(to_name): stat")
-        }
-
-        if to_sb.type == .regular {
-          /*
-           * XXX: hard links to anything other than
-           * plain files are not metalogged
-           */
-//          int omode;
-//          const char *oowner, *ogroup;
-//          char *offlags;
-//          char *dres;
-
-          /*
-           * XXX: use underlying perms, unless
-           * overridden on command line.
-           */
-
-          // This is just for metadata_log
-          var xmode = FilePermissions(rawValue: options.mode)
-          var xowner = options.owner
-          var xgroup = options.group
-          var xfflags = options.fflags
-
-          if !options.haveopt_m { xmode = FilePermissions(rawValue: to_sb.permissions.rawValue & 0o0777) }
-          if !options.haveopt_o { xowner =  nil }
-          if !options.haveopt_g { xgroup = nil }
-          if !options.haveopt_f { xfflags = nil }
-          let dres = digest_file(from_name, options.digesttype)
-
-          metadata_log(to_name, "file", nil, nil, dres, UInt(to_sb.size), override: (xmode, xowner, xgroup, xfflags))
+        switch lookupNode(to_name, followLinks: true) {
+          case .failed(let e):
+            quit(EX_OSERR_CODE, e, "\(to_name): stat")
+          case .found(let to_sb):
+            if to_sb.kind == .regular {
+              /*
+               * XXX: hard links to anything other than
+               * plain files are not metalogged
+               *
+               * XXX: use underlying perms, unless
+               * overridden on command line.
+               */
+              let omode = options.haveopt_m ? options.mode : to_sb.permissions
+              let oowner = options.haveopt_o ? options.owner : nil
+              let ogroup = options.haveopt_g ? options.group : nil
+              let offlags = options.haveopt_f ? options.fflags : nil
+              let dres = digest_file(from_name, options.digesttype)
+              metadata_log(to_name, "file", nil, nil, dres, Int(to_sb.size),
+                           mode: omode, owner: oowner, group: ogroup, fflags: offlags)
+            }
         }
         return
       }
@@ -212,65 +213,76 @@ extension xinstall {
     /* Symbolic links. */
     if options.dolink.contains(.ABSOLUTE) {
       /* Convert source path to absolute. */
-      guard let src = try? from_name.realpath() else {
-        err(Int(EX_OSERR), "\(from_name.string): realpath")
+      let r = resolvedPath(from_name)
+      guard let src = r.path else {
+        quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
       }
-      do_symlink(src, to_name, target_sb);
+      do_symlink(src, to_name, target_sb)
       /* XXX: src may point outside of destdir */
       metadata_log(to_name, "link", nil, src, nil, 0)
       return
     }
 
     if options.dolink.contains(.RELATIVE) {
-      if from_name.string.first != "/" {
+      if from_name.utf8.first != 0x2F {
         /* this is already a relative link */
-        do_symlink(from_name, to_name, target_sb);
+        do_symlink(from_name, to_name, target_sb)
         /* XXX: from_name may point outside of destdir. */
         metadata_log(to_name, "link", nil, from_name, nil, 0)
         return
       }
 
       /* Resolve pathnames. */
-      guard let src = try? from_name.realpath() else {
-        err(Int(EX_OSERR), "\(from_name): realpath")
+      let r = resolvedPath(from_name)
+      guard let src = r.path else {
+        quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
       }
 
       /*
        * The last component of to_name may be a symlink,
        * so use realpath to resolve only the directory.
        */
-      let to_name_copy = to_name
-      let base = to_name_copy.basename
-      var dst : FilePath
-      if base == to_name_copy.string {
+      let base = baseName(to_name)
+      var dst : String
+      if base == to_name {
         /* destination is a file in cwd */
-        dst = FilePath("./")
-      } else if base == to_name_copy.string.dropFirst() {
+        let rr = resolvedPath(".")
+        guard let resolved = rr.path else {
+          quit(EX_OSERR_CODE, rr.error, ".: realpath")
+        }
+        dst = resolved == "/" ? "/" : resolved + "/"
+      } else if base == String(to_name.dropFirst()) && to_name.utf8.first == 0x2F {
         /* destination is a file in the root */
-        dst = FilePath("/")
+        dst = "/"
       } else {
         /* all other cases: safe to call dirname() */
-        let dir = to_name_copy.dirname
-        let dstx = try? dir.realpath()
-        guard let dstx else {
-          err(Int(EX_OSERR), "\(dir): realpath")
+        let dir = dirName(to_name)
+        let rr = resolvedPath(dir)
+        guard let resolved = rr.path else {
+          quit(EX_OSERR_CODE, rr.error, "\(dir): realpath")
         }
-        dst = dstx
+        dst = resolved
+        if dst != "/" { dst += "/" }
       }
-      dst.append(base)
+      dst += base
 
       /* Trim common path components. */
-      var ls = src.components
-      var ld = dst.components
-
-      while !ls.isEmpty, !ld.isEmpty, ls.first == ld.first {
-        ls.removeFirst()
-        ld.removeFirst()
-      }
-
-      /* Count the number of directories we need to backtrack. */
-      var lnk = FilePath(Array(repeating: "../", count: ld.count).joined())
-      for x in ls { lnk.append(x) }
+      let s = Array(src.utf8)
+      let d = Array(dst.utf8)
+      var common = 0
+      while common < s.count && common < d.count && s[common] == d[common] { common += 1 }
+      /*
+       * If we didn't end after a directory separator, then we've
+       * falsely matched the last component.  For example, if one
+       * invoked install -lrs /lib/foo.so /libexec/ then the source
+       * would terminate just after the separator while the
+       * destination would terminate in the middle of 'libexec',
+       * leading to a full directory getting falsely eaten.
+       */
+      while common > 0 && s[common - 1] != 0x2F { common -= 1 }
+      let rest = Array(s[common...])
+      let backtrack = d[common...].filter { $0 == 0x2F }.count
+      let lnk = String(repeating: "../", count: backtrack) + String(decoding: rest, as: UTF8.self)
       do_symlink(lnk, to_name, target_sb)
       /* XXX: Link may point outside of destdir. */
       metadata_log(to_name, "link", nil, lnk, nil, 0)
@@ -281,86 +293,303 @@ extension xinstall {
      * If absolute or relative was not specified, try the names the
      * user provided.
      */
-    do_symlink(from_name, to_name, target_sb);
+    do_symlink(from_name, to_name, target_sb)
     /* XXX: from_name may point outside of destdir. */
-    metadata_log(to_name, "link", nil, from_name, nil, 0);
+    metadata_log(to_name, "link", nil, from_name, nil, 0)
   }
 
   /*
    * install --
    *  build a path name and install the file
    */
-  func install(_ from_name : FilePath, _ to_namex : FilePath, _ fset : FileFlags, _ flags : IFlags) async {
-    //    struct stat from_sb, temp_sb, to_sb;
-    //    struct timespec tsb[2];
-    //    int devnull, files_match, from_fd, serrno, stripped, target;
-    //    int temp_fd, to_fd;
-    //    char backup[MAXPATHLEN], *p, pathbuf[MAXPATHLEN], tempfile[MAXPATHLEN];
-    //    char *digestresult;
+  func install(_ from_name : String, _ to_namex : String, _ fset : UInt32, _ flags : IFlags) async {
+    var to_name = to_namex
+    var from_sb : NodeStat?
+    var devnull = false
+    var files_match = false
+    var stripped = false
+    var from_fd : Int32 = -1
+    var to_fd : Int32 = -1
+    var digestresult : String?
+    var tempfile = ""
 
-    //    digestresult = NULL;
-//    files_match = stripped = 0;
-    //    from_fd = -1;
-    //    to_fd = -1;
+    /* If try to install NULL file to a directory, fails. */
+    if flags.contains(.DIRECTORY) || from_name != "/dev/null" {
+      if options.dolink.isEmpty {
+        switch lookupNode(from_name, followLinks: true) {
+          case .failed(let e):
+            quit(EX_OSERR_CODE, e, from_name)
+          case .found(let sb):
+            if sb.kind != .regular {
+              quit(EX_OSERR_CODE, EFTYPE_CODE, from_name)
+            }
+            from_sb = sb
+        }
+      }
 
+      /* Build the target path. */
+      if flags.contains(.DIRECTORY) {
+        let slash = to_name.utf8.last == 0x2F ? "" : "/"
+        let fromBytes = Array(from_name.utf8)
+        let last = fromBytes.lastIndex(of: 0x2F).map { String(decoding: fromBytes[($0 + 1)...], as: UTF8.self) } ?? from_name
+        to_name = to_name + slash + last
+      }
+      devnull = false
+    } else {
+      devnull = true
+    }
 
-    var to_name : FilePath = to_namex
-    guard let cc = await clippedForCopy(&to_name, from_name, flags) else {
+    if to_name.isEmpty {
+      errx(EX_USAGE_CODE, "destination cannot be an empty string")
+    }
+
+    let to_lookup = lookupNode(to_name, followLinks: false)
+    var to_sb = to_lookup.stat
+    let target = to_sb != nil
+
+    if !options.dolink.isEmpty {
+      makelink(from_name, to_name, to_sb)
       return
     }
 
-//  copied:
+    if let t = to_sb, t.kind != .regular && t.kind != .symlink {
+      quit(EX_CANTCREAT_CODE, EFTYPE_CODE, to_name)
+    }
+
+    if !devnull {
+      switch openForReading(from_name) {
+        case .opened(let fd): from_fd = fd
+        case .failed(let e): quit(EX_OSERR_CODE, e, from_name)
+      }
+    }
+
+    /* If we don't strip, we can compare first. */
+    if options.docompare && !options.dostrip, let t = to_sb, t.kind == .regular {
+      switch openForReading(to_name) {
+        case .opened(let fd): to_fd = fd
+        case .failed(let e): quit(EX_OSERR_CODE, e, to_name)
+      }
+      if devnull {
+        files_match = t.size == 0
+      } else {
+        let (differs, dres) = compare(from_fd, from_name, Int(from_sb!.size), to_fd, to_name, Int(t.size), digestresult)
+        files_match = !differs
+        digestresult = dres
+      }
+
+      /* Close "to" file unless we match. */
+      if !files_match {
+        closeDescriptor(to_fd)
+      }
+    }
+
+    var copiedDirectly = false
+    if !files_match {
+      let (r, tmp) = create_tempfile(to_name)
+      tempfile = tmp
+      switch r {
+        case .opened(let fd):
+          to_fd = fd
+        case .failed(let e):
+          /*
+           * See rdar://138344946
+           *
+           * Xcode invokes us in a sandbox which only allows read access to the
+           * source and write access to the destination, preventing us from
+           * creating the temporary file.  We know this isn't a simple permission
+           * issue on the destination directory because that would set errno to
+           * EACCES instead of EPERM.  Fall back to copying directly to the
+           * destination.
+           */
+          if e == EPERM_CODE {
+            warnx("sandbox detected, falling back to direct copy")
+            var unlinked = !target
+            if !unlinked {
+              let ue = unlinkPath(to_name)
+              unlinked = ue == 0 || ue == ENOENT_CODE
+            }
+            if unlinked, case .opened(let fd) = createNewFile(to_name, mode: options.mode) {
+              to_fd = fd
+              if options.dostrip {
+                (stripped, digestresult) = await strip(to_name, to_fd, from_name, digestresult)
+              }
+              if !stripped {
+                digestresult = copy(from_fd, from_name, to_fd, to_name, Int(from_sb?.size ?? 0))
+              }
+              copiedDirectly = true
+              break
+            }
+          }
+          quit(EX_OSERR_CODE, e == EPERM_CODE ? EPERM_CODE : e, tempfile)
+      }
+
+      if !copiedDirectly && !devnull {
+        if options.dostrip {
+          (stripped, digestresult) = await strip(tempfile, to_fd, from_name, digestresult)
+        }
+        if !stripped {
+          digestresult = copy(from_fd, from_name, to_fd, tempfile, Int(from_sb?.size ?? 0))
+        }
+      }
+    }
+
+    if !copiedDirectly {
+      if options.dostrip {
+        if !stripped {
+          (_, digestresult) = await strip(tempfile, to_fd, nil, digestresult)
+        }
+
+        /*
+         * Re-open our fd on the target, in case
+         * we did not strip in-place.
+         */
+        closeDescriptor(to_fd)
+        switch openForReading(tempfile) {
+          case .opened(let fd): to_fd = fd
+          case .failed(let e): quit(EX_OSERR_CODE, e, "stripping \(to_name)")
+        }
+      }
+
+      /*
+       * Compare the stripped temp file with the target.
+       */
+      if options.docompare && options.dostrip, let t = to_sb, t.kind == .regular {
+        let temp_fd = to_fd
+
+        /* Re-open to_fd using the real target name. */
+        switch openForReading(to_name) {
+          case .opened(let fd): to_fd = fd
+          case .failed(let e): quit(EX_OSERR_CODE, e, to_name)
+        }
+        switch lookupDescriptor(temp_fd) {
+          case .failed(let e):
+            _ = unlinkPath(tempfile)
+            quit(EX_OSERR_CODE, e, tempfile)
+          case .found(let temp_sb):
+            let (differs, dres) = compare(temp_fd, tempfile, Int(temp_sb.size), to_fd, to_name, Int(t.size), digestresult)
+            digestresult = dres
+            if !differs {
+              /*
+               * If target has more than one link we need to
+               * replace it in order to snap the extra links.
+               * Need to preserve target file times, though.
+               */
+              if t.linkCount != 1 {
+                _ = setTimes(tempfile, accessed: t.accessed, modified: t.modified)
+              } else {
+                files_match = true
+                _ = unlinkPath(tempfile)
+              }
+              closeDescriptor(temp_fd)
+            }
+        }
+      } else if options.dostrip {
+        digestresult = digest_file(tempfile, options.digesttype)
+      }
+
+      /*
+       * Move the new file into place if the files are different (or
+       * just not compared).
+       */
+      if !files_match {
+        /* Try to turn off the immutable bits. */
+        if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
+          _ = changeFlags(to_name, flags: t.flags & ~NOCHANGEBITS)
+        }
+
+        if target && options.dobackup {
+          let backup = to_name + options.suffix
+          if backup.utf8.count >= installPathLimit {
+            _ = unlinkPath(tempfile)
+            errx(EX_OSERR_CODE, "\(to_name): backup filename too long")
+          }
+          if options.verbose {
+            print("install: \(to_name) -> \(backup)")
+          }
+          var e = unlinkPath(backup)
+          if e != 0 && e != ENOENT_CODE {
+            if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
+              _ = changeFlags(to_name, flags: t.flags)
+            }
+            _ = unlinkPath(tempfile)
+            quit(EX_OSERR_CODE, e, "unlink: \(backup)")
+          }
+          e = hardLink(to_name, to: backup)
+          if e != 0 {
+            _ = unlinkPath(tempfile)
+            if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
+              _ = changeFlags(to_name, flags: t.flags)
+            }
+            quit(EX_OSERR_CODE, e, "link: \(to_name) to \(backup)")
+          }
+        }
+        if options.verbose {
+          print("install: \(from_name) -> \(to_name)")
+        }
+        let e = renamePath(tempfile, to: to_name)
+        if e != 0 {
+          _ = unlinkPath(tempfile)
+          quit(EX_OSERR_CODE, e, "rename: \(tempfile) to \(to_name)")
+        }
+
+        /* Re-open to_fd so we aren't hosed by the rename(2). */
+        closeDescriptor(to_fd)
+        switch openForReading(to_name) {
+          case .opened(let fd): to_fd = fd
+          case .failed(let e): quit(EX_OSERR_CODE, e, to_name)
+        }
+      }
+    }
+
     /* in case mtime is modified */
-    if !cc.devnull && (cc.from_sb.type == .symbolicLink || cc.from_sb.type == .regular) &&
-        fcopyfile(cc.from_fd.rawValue, cc.to_fd.rawValue, nil, UInt32(COPYFILE_XATTR) ) < 0 {
-      warn("\(to_name.string): unable to copy extended attributes from \(from_name.string)")
+    if !devnull, let fsb = from_sb, fsb.kind == .symlink || fsb.kind == .regular {
+      let e = copyExtendedAttributes(from: from_fd, to: to_fd)
+      if e != 0 {
+        warnc(e, "\(to_name): unable to copy extended attributes from \(from_name)")
+      }
     }
 
     /*
      * Preserve the timestamp of the source file if necessary.
      */
-    let tsb = (DateTime(cc.from_sb.st_mtim), DateTime(cc.from_sb.st_atim) )
-    if options.dopreserve && !cc.files_match && !cc.devnull {
-      try? to_name.setTimes(modified: .time(DateTime(cc.from_sb.st_mtim)), accessed: .time(DateTime(cc.from_sb.st_atim)))
+    let tsb = (accessed: from_sb?.accessed ?? (0, 0), modified: from_sb?.modified ?? (0, 0))
+    if options.dopreserve && !files_match && !devnull {
+      _ = setTimes(to_name, accessed: tsb.accessed, modified: tsb.modified)
     }
 
-    guard let to_sb = try? cc.to_fd.stat() else {
-      let serrno = errno
-      unlink(to_name.string)
-      errno = serrno
-      err(Int(EX_OSERR), to_name.string)
+    switch lookupDescriptor(to_fd) {
+      case .failed(let e):
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, e, to_name)
+      case .found(let sb):
+        to_sb = sb
     }
+    let final = to_sb!
 
     /*
      * Set owner, group, mode for target; do the chown first,
      * chown may lose the setuid bits.
      */
-    if !options.dounpriv && ((options.gid != nil && options.gid != to_sb.groupID) ||
-                      (options.uid != nil && options.uid != to_sb.userID) ||
-                      (options.mode != (to_sb.permissions.rawValue))) {
-
+    let ownerDiffers = (options.gid != NO_ID && options.gid != final.gid) || (options.uid != NO_ID && options.uid != final.uid)
+    if !options.dounpriv && (ownerDiffers || options.mode != final.permissions) {
       /* Try to turn off the immutable bits. */
-      if to_sb.flags.containsAny(of: NOCHANGEBITS) {
-        fchflags(cc.to_fd.rawValue, to_sb.flags.subtracting(NOCHANGEBITS).rawValue)
-      }
-
-    }
-
-    if !options.dounpriv && ((options.gid != nil && options.gid != to_sb.groupID) ||
-                             (options.uid != nil && options.uid != to_sb.userID)) {
-      if (fchown(cc.to_fd.rawValue, options.uid == nil ? NO_ID : options.uid!.rawValue, options.gid == nil ? NO_ID : options.gid!.rawValue) == -1) {
-        let serrno = errno;
-        unlink(to_name.string)
-        errno = serrno;
-        err(Int(EX_OSERR),"\(to_name.string): chown/chgrp")
+      if final.flags & NOCHANGEBITS != 0 {
+        _ = changeFlags(to_fd, flags: final.flags & ~NOCHANGEBITS)
       }
     }
-    if options.mode != to_sb.permissions.rawValue {
-      if 0 != fchmod(cc.to_fd.rawValue, options.dounpriv ? options.mode & (S_IRWXU|S_IRWXG|S_IRWXO) : options.mode) {
-        let serrno = errno;
-        unlink(to_name.string)
-        errno = serrno;
-        err(Int(EX_OSERR), "\(to_name.string): chmod")
+
+    if !options.dounpriv && ownerDiffers {
+      let e = changeOwner(to_fd, uid: options.uid, gid: options.gid)
+      if e != 0 {
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, e, "\(to_name): chown/chgrp")
+      }
+    }
+    if options.mode != final.permissions {
+      let e = changeMode(to_fd, mode: options.dounpriv ? options.mode & RWX_BITS : options.mode)
+      if e != 0 {
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, e, "\(to_name): chmod")
       }
     }
 
@@ -371,292 +600,38 @@ extension xinstall {
      * trying to turn off UF_NODUMP.  If we're trying to set real flags,
      * then warn if the fs doesn't support it, otherwise fail.
      */
-    if !options.dounpriv && !cc.devnull
-        && (flags.contains(.SETFLAGS) || cc.from_sb.flags.subtracting(.noDump) != to_sb.flags)
-        && 0 != fchflags(cc.to_fd.rawValue, (flags.contains(.SETFLAGS) ? fset : cc.from_sb.flags.subtracting(.noDump)).rawValue  ) {
-      if (flags.contains(.SETFLAGS)) {
-        if (errno == ENOTSUP) {
-          warn("\(to_name.string): chflags")
-        }
-        else {
-          let serrno = errno;
-          unlink(to_name.string)
-          errno = serrno;
-          err(Int(EX_OSERR), "\(to_name.string): chflags")
+    if !options.dounpriv && !devnull,
+       flags.contains(.SETFLAGS) || ((from_sb?.flags ?? 0) & ~NODUMPBIT) != final.flags {
+      let wanted = flags.contains(.SETFLAGS) ? fset : (from_sb?.flags ?? 0) & ~NODUMPBIT
+      let e = changeFlags(to_fd, flags: wanted)
+      if e != 0 && flags.contains(.SETFLAGS) {
+        if e == ENOTSUP_CODE {
+          warnc(e, "\(to_name): chflags")
+        } else {
+          _ = unlinkPath(to_name)
+          quit(EX_OSERR_CODE, e, "\(to_name): chflags")
         }
       }
     }
-
 
     /* the ACL could prevent credential/permission system calls later on... */
-    if !cc.devnull
-        && (cc.from_sb.type == .symbolicLink || cc.from_sb.type == .regular)
-        && (fcopyfile(cc.from_fd.rawValue, cc.to_fd.rawValue, nil, UInt32(COPYFILE_ACL) ) < 0) {
-      warn("\(to_name.string): unable to copy ACL from \(from_name.string)")
+    if !devnull, let fsb = from_sb, fsb.kind == .symlink || fsb.kind == .regular {
+      let e = copyACL(from: from_fd, to: to_fd)
+      if e != 0 {
+        warnc(e, "\(to_name): unable to copy ACL from \(from_name)")
+      }
     }
 
-    try? cc.to_fd.close()
-    if !cc.devnull {
-      try? cc.from_fd.close()
+    closeDescriptor(to_fd)
+    if !devnull {
+      closeDescriptor(from_fd)
     }
 
-    metadata_log(to_name, "file", tsb, nil, cc.digestresult, UInt(to_sb.size))
+    metadata_log(to_name, "file", tsb, nil, digestresult, Int(final.size))
   }
 
-  func clippedForCopy(_ to_name : inout FilePath, _ from_name : FilePath, _ flags : IFlags) async
-  -> (devnull: Bool, from_fd : FileDescriptor, to_fd : FileDescriptor, from_sb : Stat, to_sb : Stat?, files_match: Bool, digestresult : [UInt8]? )? {
-    var devnull = false
-
-    var from_sb : Stat!
-
-    // FIXME: this will zap things when tempfile is not set.
-    var tempfile : FilePath!
-    var digestresult : [UInt8]?
-    var stripped = false
-
-    /* If try to install NULL file to a directory, fails. */
-    if flags.contains(.DIRECTORY) || from_name != FilePath(CMigration._PATH_DEVNULL) {
-      if options.dolink.isEmpty {
-        guard let fsb = try? from_name.stat(followTargetSymlink: true) else {
-          err(Int(EX_OSERR), from_name.string)
-        }
-        from_sb = fsb
-        if fsb.type != .regular {
-          errno = EFTYPE
-          err(Int(EX_OSERR), from_name.string)
-        }
-      }
-      /* Build the target path. */
-      if flags.contains(.DIRECTORY) {
-        to_name.append(from_name.components.last!)
-      } else {
-      }
-      devnull = false
-    } else {
-      devnull = true
-    }
-    if to_name.isEmpty {
-      errx(Int(EX_USAGE), "destination cannot be an empty string")
-    }
-
-
-    let to_sb = try? to_name.stat(followTargetSymlink: false)
-    let target = to_sb != nil
-
-    if options.dolink.rawValue != 0 {
-      makelink(from_name, to_name, to_sb)
-      return nil
-    }
-
-    guard let to_sb else {
-      err(Int(EX_CANTCREAT), to_name.string)
-    }
-
-    if to_sb.type == .regular, to_sb.type == .symbolicLink {
-      errno = EFTYPE
-      err(Int(EX_CANTCREAT), to_name.string)
-    }
-
-
-    guard devnull, let from_fd = try? FileDescriptor.open(from_name, .readOnly) else {
-      //    if !devnull && (from_fd = open(from_name, O_RDONLY, 0)) < 0 {
-      err(Int(EX_OSERR), from_name.string)
-    }
-
-
-    var files_match = false
-
-    // FIXME: things will crash if this isn't set!!!
-    var to_fd : FileDescriptor!
-
-    /* If we don't strip, we can compare first. */
-    if (options.docompare && !options.dostrip && target && to_sb.type == .regular) {
-      guard let tfd = try? FileDescriptor.open(to_name,.readOnly) else {
-        err(Int(EX_OSERR), to_name.string)
-      }
-      to_fd = tfd
-      if devnull {
-        files_match = to_sb.size == 0
-      }
-      else {
-        let files_not_match : Bool
-        (files_not_match, digestresult) = compare(from_fd, from_name, Int(from_sb.size),
-                               to_fd,   to_name, Int(to_sb.size) )
-        files_match = !files_not_match
-      }
-
-      /* Close "to" file unless we match. */
-      if !files_match {
-        try? to_fd.close()
-      }
-    }
-
-    if !files_match {
-      let (tfd, tfl) = create_tempfile(to_name)
-      tempfile = tfl
-      if let tfd {
-        to_fd = tfd
-      } else {
-        /*
-         * See rdar://138344946
-         *
-         * Xcode invokes us in a sandbox which only allows read access to the
-         * source and write access to the destination, preventing us from
-         * creating the temporary file.  We know this isn't a simple permission
-         * issue on the destination directory because that would set errno to
-         * EACCES instead of EPERM.  Fall back to copying directly to the
-         * destination.
-         */
-        if (errno == EPERM) {
-          warnx("sandbox detected, falling back to direct copy")
-          if (!target || unlink(to_name.string) == 0 || errno == ENOENT),
-             let tfd = try? FileDescriptor.open(to_name, .readWrite, options: [.exclusiveCreate, .create], permissions: FilePermissions(rawValue: options.mode) ) {
-            to_fd = tfd
-            if options.dostrip {
-              (stripped, digestresult) = await strip(to_name, to_fd, from_name)
-            }
-            if (!stripped) {
-              digestresult = copy(from_fd, from_name, to_fd, to_name, UInt(from_sb.size))
-            }
-            // this function was carved out so this return would "goto copied"
-            return (devnull: devnull, from_fd : from_fd, to_fd: to_fd, from_sb : from_sb, to_sb : to_sb, files_match: files_match, digestresult: digestresult)
-          }
-          errno = EPERM;
-          /* fall through to err() below */
-        }
-
-        err(Int(EX_OSERR), tempfile.string)
-
-      }
-
-      if !devnull {
-        if options.dostrip {
-          (stripped, digestresult) = await strip(tempfile, to_fd, from_name)
-        }
-        if (!stripped) {
-          digestresult = copy(from_fd, from_name, to_fd, tempfile, UInt(from_sb.size))
-        }
-      }
-    }
-
-    if options.dostrip {
-      if (!stripped) {
-        (_, digestresult) = await strip(tempfile, to_fd, nil)
-      }
-
-      /*
-       * Re-open our fd on the target, in case
-       * we did not strip in-place.
-       */
-      try? to_fd.close()
-      guard let tfd = try? FileDescriptor.open(tempfile, .readOnly) else {
-        err(Int(EX_OSERR), "stripping \(to_name)")
-      }
-      to_fd = tfd
-    }
-
-    /*
-     * Compare the stripped temp file with the target.
-     */
-    if options.docompare && options.dostrip && target && to_sb.type == .regular {
-
-      // FIXME: this will blow up if to_fd wasn't set !!!
-      let temp_fd = to_fd!
-
-      /* Re-open to_fd using the real target name. */
-      guard let tfd = try? FileDescriptor.open(to_name, .readOnly) else {
-        err(Int(EX_OSERR), to_name.string)
-      }
-      to_fd = tfd
-
-      guard let temp_sb = try? temp_fd.stat() else {
-        let serrno = errno;
-        unlink(tempfile.string)
-        errno = serrno;
-        err(Int(EX_OSERR), tempfile.string)
-      }
-
-      let nfm : Bool
-      (nfm, digestresult) = compare(temp_fd, tempfile, Int(temp_sb.size), to_fd, to_name, Int(to_sb.size))
-      if nfm {
-        /*
-         * If target has more than one link we need to
-         * replace it in order to snap the extra links.
-         * Need to preserve target file times, though.
-         */
-        if to_sb.linkCount != 1 {
-          try? tempfile.setTimes(modified: .time(DateTime(to_sb.st_mtim)), accessed: .time(DateTime(to_sb.st_atim)))
-        } else {
-          files_match = true
-          unlink(tempfile.string)
-        }
-        try? temp_fd.close()
-      }
-    } else if options.dostrip {
-      digestresult = digest_file(tempfile, options.digesttype)
-    }
-
-    /*
-     * Move the new file into place if the files are different (or
-     * just not compared).
-     */
-    if !files_match {
-
-      /* Try to turn off the immutable bits. */
-      if to_sb.flags.containsAny(of: NOCHANGEBITS) {
-        chflags(to_name.string, to_sb.flags.subtracting(NOCHANGEBITS).rawValue)
-      }
-
-      if target && options.dobackup {
-        // FIXME: should I throw an error if filename too long?
-        let backup = FilePath(to_name.string + options.suffix)
-        if 0 != options.verbose {
-          print("install: \(to_name.string) -> \(backup.string)")
-        }
-        if (unlink(backup.string) < 0 && errno != ENOENT) {
-          let serrno = errno;
-
-          if to_sb.flags.containsAny(of: NOCHANGEBITS) {
-            chflags(to_name.string, to_sb.flags.rawValue)
-          }
-
-          unlink(tempfile.string)
-          errno = serrno;
-          err(Int(EX_OSERR), "unlink: \(backup)")
-        }
-        if (link(to_name.string, backup.string) < 0) {
-          let serrno = errno;
-          unlink(tempfile.string)
-
-          if to_sb.flags.containsAny(of: NOCHANGEBITS) {
-            Darwin.chflags(to_name.string, to_sb.flags.rawValue)
-          }
-
-          errno = serrno;
-          err(Int(EX_OSERR), "link: \(to_name.string) to \(backup.string)")
-        }
-      }
-      if 0 != options.verbose {
-        print("install: \(from_name) -> \(to_name)")
-      }
-      if rename(tempfile.string, to_name.string) < 0 {
-        let serrno = errno
-        unlink(tempfile.string)
-        errno = serrno
-        err(Int(EX_OSERR), "rename: \(tempfile) to \(to_name.string)")
-      }
-
-      /* Re-open to_fd so we aren't hosed by the rename(2). */
-      try? to_fd.close()
-      guard let tfd = try? FileDescriptor.open(to_name, .readOnly) else {
-        err(Int(EX_OSERR), to_name.string)
-      }
-      to_fd = tfd
-    }
-
-    return (devnull: devnull, from_fd: from_fd, to_fd: to_fd, from_sb: from_sb, to_sb: to_sb, files_match: files_match, digestresult: digestresult)
+  /// The error code of the failure that just happened (for a result that is nil without saying why).
+  func errnoOfLastFailure() -> Int32 {
+    lastErrorCode()
   }
-
-
-
 }

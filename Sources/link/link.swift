@@ -33,244 +33,89 @@
  */
 
 import CMigration
-import Darwin
 
+/// The simplified form of `ln` for making one hard link: `link source_file target_file`.
 @main class link : ShellCommand {
 
   struct CommandOptions {
-    var fflag = false      /* Unlink existing files. */
-    var Fflag = false      /* Remove empty directories also. */
-    var hflag = false      /* Check new name for symlink first. */
-    var iflag = false      /* Interactive mode. */
-    var Pflag = false      /* Create hard links to symlinks. */
-    var sflag = false      /* Symbolic, not hard, link. */
-    var vflag = false      /* Verbose output. */
-    var wflag = false      /* Warn if symlink target does not
-                           * exist, and -f is not enabled. */
-    var args = [String]()
-    var linkFlag = false
-    var linkch = ">"
+    var source = ""
+    var target = ""
   }
 
   var options : CommandOptions!
 
-  var targetdir : String?
-
   required init() {
   }
 
-  //    static char  linkch;
-
-
-  //  struct stat sb;
-  //  char *targetdir;
-  //  int ch, exitval;
-
-  /*
-   * Test for the special case where the utility is called as
-   * "link", for which the functionality provided is greatly
-   * simplified.
-   */
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
 
-      let go = BSDGetopt("")
-      while let (_, v) = try go.getopt() {
-        throw CmdErr(1)
-      }
-
-      options.args = go.remaining
-      if options.args.count != 2 {
-        throw CmdErr(1)
-      }
-      options.linkFlag = true
-      return options
+    let go = BSDGetopt("")
+    while let _ = try go.getopt() {
+      throw CmdErr(1)
     }
 
+    let args = go.remaining
+    if args.count != 2 {
+      throw CmdErr(1)
+    }
+    options.source = args[0]
+    options.target = args[1]
+    return options
+  }
 
   func runCommand() async throws(CmdErr) {
-    if let _ = try? FilePath(options.args[1]).stat(followTargetSymlink: false) {
-      errno = EEXIST
-      err(1, options.args[1]);
+    let source = options.source
+    var target = options.target
+
+    if lookupNode(target, followLinks: false).info != nil {
+      warnc(EEXIST_CODE, target)
+      exit(1)
     }
+
+    /* If source doesn't exist, quit now. */
+    switch lookupNode(source, followLinks: true) {
+      case .failed(let e):
+        warnc(e, source)
+        exit(1)
+      case .found(let sb):
+        /* Only symbolic links to directories. */
+        if sb.isDirectory {
+          warnc(EISDIR_CODE, source)
+          exit(1)
+        }
+    }
+
     /*
-     * We could simply call link(2) here, but linkit()
-     * performs additional checks and gives better
-     * diagnostics.
+     * A target written as a directory (with a slash at the end) gets the source's name.
+     * (There is nothing there, or it would have been an error above; the link can't be
+     * made, but the error names the longer path.)
      */
-    exit(linkit(FilePath(options.args[0]), FilePath(options.args[1]), false))
-  }
-  
-    /*
-   * Two pathnames refer to the same directory entry if the directories match
-   * and the final components' names match.
-   */
-  func samedirent(_ path1 : FilePath, _ path2 : FilePath) -> Bool {
-//    const char *file1, *file2;
-//    char pathbuf[PATH_MAX];
-//    struct stat sb1, sb2;
-
-    if path1 == path2 { return true }
-
-    // stuff after the last /
-    let file1 = path1.lastComponent!
-    let file2 = path2.lastComponent!
-
-    if file1 != file2 { return false }
-
-    if path1.string.count >= PATH_MAX || path2.string.count >= PATH_MAX  { return false}
-
-    var pathbuf : String = ""
-    if file1.string == path1.string { pathbuf = "."}
-    else {
-      var p = path1
-      p.removeLastComponent()
-      pathbuf = p.string
-    }
-    guard let sb1 = try? FilePath(pathbuf).stat(followTargetSymlink: true) else {
-      return false
-    }
-    if file2.string == path2.string { pathbuf = "." }
-    else {
-      var p = path2
-      p.removeLastComponent()
-      pathbuf = p.string
+    if target.utf8.last == 0x2F {
+      let path = target + "/" + basename(source)
+      if source.utf8.count >= pathLimit || path.utf8.count >= pathLimit {
+        warnc(ENAMETOOLONG_CODE, source)
+        exit(1)
+      }
+      target = path
     }
 
-    guard let sb2 = try? FilePath(pathbuf).stat(followTargetSymlink: true) else {
-      return false
+    let failure = makeHardLink(source, at: target)
+    if failure != 0 {
+      warnc(failure, target)
+      exit(1)
     }
-    return sb1.deviceID == sb2.deviceID && sb1.inode == sb2.inode
+    exit(0)
   }
 
-  func isDirectory(_ path : FilePath, followSymlinks: Bool = true) -> Bool {
-    if let fm = try? path.stat(followTargetSymlink: followSymlinks) {
-      if fm.type == .directory { return true }
-    }
-    return false
-  }
-
-  func linkit(_ source : FilePath, _ targetx : FilePath, _ isdir : Bool) -> Int32 {
-//    char path[PATH_MAX];
-//    char wbuf[PATH_MAX];
-//    char bbuf[PATH_MAX];
-//    struct stat sb;
-//    const char *p;
-//    int ch, first;
-//    bool exists;
-
-    var target = targetx
-    if !options.sflag {
-      /* If source doesn't exist, quit now. */
-      guard let fm = try? source.stat(followTargetSymlink: !options.Pflag) else {
-        warn(source.string)
-        return 1
-      }
-      /* Only symbolic links to directories. */
-      if fm.type == .directory {
-        errno = EISDIR
-        warn(source.string)
-        return 1
-      }
-    }
-
-    /*
-     * If the target is a directory (and not a symlink if hflag),
-     * append the source's name, unless Fflag is set.
-     */
-    if !options.Fflag && (isdir || isDirectory(target, followSymlinks: false) ||
-                          (!options.hflag && isDirectory(target, followSymlinks: true))) {
-      let p = source.lastComponent!
-      let path = target.appending(p)
-       target = path
-      }
-
-    /*
-     * If the link source doesn't exist, and a symbolic link was
-     * requested, and -w was specified, give a warning.
-     */
-    if options.sflag && options.wflag {
-      if source.string.first == "/" {
-        /* Absolute link source. */
-        let fm = try? source.stat(followTargetSymlink: true)
-        if fm == nil {
-          warn("warning: \(source) inaccessible")
-        }
-      } else {
-        /*
-         * Relative symlink source.  Try to construct the
-         * absolute path of the source, by appending `source'
-         * to the parent directory of the target.
-         */
-
-        let wbuf = target.removingLastComponent().appending(source.string)
-        let fm = try? wbuf.stat(followTargetSymlink: true)
-        if let fm {
-        } else {
-            warn("warning: \(source)")
-          }
-        }
-      }
-
-    /*
-     * If the file exists, first check it is not the same directory entry.
-     */
-    let fm = try? target.stat(followTargetSymlink: false)
-    let exists = fm != nil
-    if exists {
-      if !options.sflag && samedirent(source, target) {
-        warnx("\(source) and \(target) are the same directory entry")
-        return 1
-      }
-    }
-    /*
-     * Then unlink it forcibly if -f was specified
-     * and interactively if -i was specified.
-     */
-    if options.fflag && exists {
-      if options.Fflag && fm!.type == .directory {
-        if rmdir(target.string) != 0 {
-          warn(target.string)
-          return 1
-        }
-      } else if unlink(target.string) != 0 {
-        warn(target.string)
-        return 1
-      }
-    } else if options.iflag && exists {
-      fflush(stdout)
-      var stderr = FileDescriptor.standardError
-      print("replace \(target)? ", terminator: "", to: &stderr)
-
-      let lin = readLine() ?? ""
-      if !(lin.first == "y" || lin.first == "Y") {
-        var stderr = FileDescriptor.standardError
-        print("not replaced", to: &stderr)
-        return 1
-      }
-
-      if options.Fflag && fm!.type == .directory {
-        if rmdir(target.string) != 0 {
-          warn(target.string)
-          return 1
-        }
-      } else if unlink(target.string) != 0 {
-        warn(target.string);
-        return 1
-      }
-    }
-
-    /* Attempt the link. */
-    if options.sflag ? (Darwin.symlink(source.string, target.string) != 0) :
-          (linkat(AT_FDCWD, source.string, AT_FDCWD, target.string,
-                 options.Pflag ? 0 : AT_SYMLINK_FOLLOW) != 0 ) {
-      warn(target.string)
-      return 1
-    }
-    if options.vflag {
-      print("\(target) \(options.linkch)> \(source)")
-    }
-    return 0
+  /// What `basename(3)` makes of `path`.
+  func basename(_ path : String) -> String {
+    var b = Array(path.utf8)
+    if b.isEmpty { return "." }
+    while b.count > 1 && b.last == 0x2F { b.removeLast() }
+    if b == [0x2F] { return "/" }
+    if let slash = b.lastIndex(of: 0x2F) { b.removeSubrange(...slash) }
+    return String(decoding: b, as: UTF8.self)
   }
 
   var usage : String = "usage: link source_file target_file"

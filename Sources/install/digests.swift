@@ -101,141 +101,32 @@ public struct SHA1 : Digestor {
 
 
 
-/// Make the DIGEST_CTX a protocol
-/*
-func digest_init(_ c : DIGEST_CTX) {
-
-  switch options.digesttype {
-    case .NONE:
-      break;
-
-
-    case .SHA1:
-      SHA1_Init(&(c->SHA1));
-      break;
-    case .SHA256:
-      SHA256_Init(&(c->SHA256));
-      break;
-    case .SHA512:
-      SHA512_Init(&(c->SHA512));
-      break;
+/// The digest as the hex text `SHA256_End` and the others give.
+func hexString(_ bytes : [UInt8]) -> String {
+  var s = ""
+  for b in bytes {
+    s += String(b, radix: 16).count == 1 ? "0" + String(b, radix: 16) : String(b, radix: 16)
   }
+  return s
 }
 
-func digest_update(_ c : DIGEST_CTX, _ data : [UInt8], _ len : size_t) {
-  switch options.digesttype {
-    case .NONE:
-      break;
-
-
-    case .SHA1:
-      SHA1_Update(&(c->SHA1), data, len);
-      break;
-    case .SHA256:
-      SHA256_Update(&(c->SHA256), data, len);
-      break;
-    case .SHA512:
-      SHA512_Update(&(c->SHA512), data, len);
-      break;
-  }
-}
-
-func digest_end(_ c : DIGEST_CTX, _ buf : [UInt8]) -> [UInt8]? {
-  switch options.digesttype {
-    case .SHA1:
-      return (SHA1_End(&(c->SHA1), buf));
-    case .SHA256:
-      return (SHA256_End(&(c->SHA256), buf));
-    case .SHA512:
-      return (SHA512_End(&(c->SHA512), buf));
-    default:
-      return nil
-  }
-}
-*/
-
-func digest_file(_ name : FilePath, _ t : xinstall.Digest ) -> [UInt8]? {
+/// The digest of the contents of the file at `name`, as hex text; nil if there is none to make.
+func digest_file(_ name : String, _ t : xinstall.Digest) -> String? {
+  var digestor : any Digestor
   switch t {
-    case .SHA1:
-      return try? sha1File(name)
-    case .SHA256:
-      return try? sha256File(name)
-    case .SHA512:
-      return try? sha512File(name)
-    default:
-      return nil
+    case .SHA1: digestor = SHA1()
+    case .SHA256: digestor = SHA256()
+    case .SHA512: digestor = SHA512()
+    case .NONE: return nil
   }
+  guard case .opened(let fd) = openForReading(name) else { return nil }
+  defer { closeDescriptor(fd) }
+  var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+  while true {
+    let n = readDescriptor(fd, into: &buffer)
+    if n < 0 { return nil }
+    if n == 0 { break }
+    digestor.update(buffer[0..<n])
+  }
+  return hexString(digestor.finalize())
 }
-
-
-public func sha256File(_ path: FilePath) throws -> [UInt8] {
-
-  let fd = try FileDescriptor.open(path, .readOnly)
-  defer { try? fd.close() }
-
-    var ctx = CC_SHA256_CTX()
-    CC_SHA256_Init(&ctx)
-
-    var buffer = [UInt8](repeating: 0, count: 32 * 1024)
-
-    while true {
-      let n = try withUnsafeMutableBytes(of: &buffer) { try fd.read(into: $0) }
-      if n == 0 {
-            break
-        }
-        CC_SHA256_Update(&ctx, buffer, CC_LONG(n))
-    }
-
-    var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-    CC_SHA256_Final(&digest, &ctx)
-    return digest
-}
-
-
-public func sha512File(_ path: FilePath) throws -> [UInt8] {
-
-  let fd = try FileDescriptor.open(path, .readOnly)
-  defer { try? fd.close() }
-
-    var ctx = CC_SHA512_CTX()
-    CC_SHA512_Init(&ctx)
-
-    var buffer = [UInt8](repeating: 0, count: 32 * 1024)
-
-    while true {
-      let n = try withUnsafeMutableBytes(of: &buffer) { try fd.read(into: $0) }
-      if n == 0 {
-            break
-        }
-        CC_SHA512_Update(&ctx, buffer, CC_LONG(n))
-    }
-
-    var digest = [UInt8](repeating: 0, count: Int(CC_SHA512_DIGEST_LENGTH))
-    CC_SHA512_Final(&digest, &ctx)
-    return digest
-}
-
-
-public func sha1File(_ path: FilePath) throws -> [UInt8] {
-
-  let fd = try FileDescriptor.open(path, .readOnly)
-  defer { try? fd.close() }
-
-    var ctx = CC_SHA1_CTX()
-    CC_SHA1_Init(&ctx)
-
-    var buffer = [UInt8](repeating: 0, count: 32 * 1024)
-
-    while true {
-      let n = try withUnsafeMutableBytes(of: &buffer) { try fd.read(into: $0) }
-      if n == 0 {
-            break
-        }
-        CC_SHA1_Update(&ctx, buffer, CC_LONG(n))
-    }
-
-    var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
-    CC_SHA1_Final(&digest, &ctx)
-    return digest
-}
-

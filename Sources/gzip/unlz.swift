@@ -53,319 +53,219 @@
     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 */
 
+
 import CMigration
-import Darwin
-import LZMA
 
-func lz_bm_init(_ a : inout [UInt]) {
-  for i in 0 ..< a.count {
-    a[i] = lz.len_model.BIT_MODEL_INIT
-  }
-}
-
-func LZ_BM_INIT(_ a : inout [UInt]) {
-  lz_bm_init(&a)
-}
-
-func LZ_BM_INIT2(_ a : inout [[UInt]]) {
-  let l = a[0].count
-  for i in 0 ..< a.count {
-    lz_bm_init(&a[i])
-  }
-}
-
-
-class lz {
-
-  let LZ_STATES = 12
-
-  let LITERAL_CONTEXT_BITS = 3
+/// Uncompresses what the `lzip` format has: a header, one LZMA member and a trailer.
+final class lz {
+  static let LZ_STATES = 12
+  static let LITERAL_CONTEXT_BITS = 3
   static let POS_STATE_BITS = 2
-  static let POS_STATES = Int(1 << POS_STATE_BITS)
-  let POS_STATE_MASK = UInt(POS_STATES - 1)
-
-  let STATES = 4
-  let DIS_SLOT_BITS = 6
-
+  static let POS_STATES = 1 << POS_STATE_BITS
+  static let POS_STATE_MASK = POS_STATES - 1
+  static let STATES = 4
+  static let DIS_SLOT_BITS = 6
   static let DIS_MODEL_START = 4
   static let DIS_MODEL_END = 14
-
-  let MODELED_DISTANCES = (1 << (DIS_MODEL_END / 2))
+  static let MODELED_DISTANCES = 1 << (DIS_MODEL_END / 2)
   static let DIS_ALIGN_BITS = 4
-  let DIS_ALIGN_SIZE = (1 << DIS_ALIGN_BITS)
-
+  static let DIS_ALIGN_SIZE = 1 << DIS_ALIGN_BITS
   static let LOW_BITS = 3
   static let MID_BITS = 3
   static let HIGH_BITS = 8
+  static let LOW_SYMBOLS = 1 << LOW_BITS
+  static let MID_SYMBOLS = 1 << MID_BITS
+  static let HIGH_SYMBOLS = 1 << HIGH_BITS
+  static let MIN_MATCH_LEN = 2
 
-  static let LOW_SYMBOLS = (1 << LOW_BITS)
-  static let MID_SYMBOLS = (1 << MID_BITS)
-  static let HIGH_SYMBOLS = (1 << HIGH_BITS)
+  static let BIT_MODEL_MOVE_BITS = 5
+  static let BIT_MODEL_TOTAL_BITS = 11
+  static let BIT_MODEL_TOTAL = 1 << BIT_MODEL_TOTAL_BITS
+  static let BIT_MODEL_INIT = BIT_MODEL_TOTAL / 2
 
-  let MAX_SYMBOLS = (LOW_SYMBOLS + MID_SYMBOLS + HIGH_SYMBOLS)
+  static let st_next = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5]
 
-  let MIN_MATCH_LEN = 2
+  static func st_is_char(_ st : Int) -> Bool { st < 7 }
+  static func st_get_char(_ st : Int) -> Int { st_next[st] }
+  static func st_get_match(_ st : Int) -> Int { st < 7 ? 7 : 10 }
+  static func st_get_rep(_ st : Int) -> Int { st < 7 ? 8 : 11 }
+  static func st_get_short_rep(_ st : Int) -> Int { st < 7 ? 9 : 11 }
 
-  let lz_st_next = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5, ]
-
-// from lz_decoder
-  var fin : FileDescriptor
-  var fout : FileDescriptor
-  var pos = UInt(0)
-  var ppos = UInt(0)
-  var spos = UInt(0)
-  var dict_size = Int(0)
-
-  var wrapped = false
-  var crc = UInt32(0)
-  var obuf : [UInt8] = Array(repeating: UInt8(0), count: 1024)
-  var rdec : range_decoder
-
-  var readBuffer = ArraySlice<UInt8>()
-
-  var lz_crc = Array(repeating: UInt32(0), count: 256)
-
-  var finerr = false
-
-  func st_is_char(_ st : Int) -> Bool {
-    return st < 7
-  }
-
-  func st_get_char(_ st : Int) -> Int {
-    return lz_st_next[st]
-  }
-
-  func st_get_match(_ st : Int) -> Int {
-    return st < 7 ? 7 : 10
-  }
-
-  func st_get_rep(_ st : Int) -> Int {
-    return st < 7 ? 8 : 11;
-  }
-
-  func st_get_short_rep(_ st : Int) -> Int {
-    return st < 7 ? 9 : 11
-  }
-
+  /// The probabilities for the length of a match.
   struct len_model {
-    static let BIT_MODEL_MOVE_BITS = 5
-    static let BIT_MODEL_TOTAL_BITS = 11
-    static let BIT_MODEL_TOTAL = UInt((1 << BIT_MODEL_TOTAL_BITS))
-    static let BIT_MODEL_INIT = UInt(BIT_MODEL_TOTAL / 2)
-
-    var choice1 = BIT_MODEL_INIT
-    var choice2 = BIT_MODEL_INIT
-    var bm_low = Array(repeating: Array(repeating: UInt(0), count: LOW_SYMBOLS), count: POS_STATES)
-    var bm_mid = Array(repeating: Array(repeating: UInt(0), count: MID_SYMBOLS), count: POS_STATES)
-    var bm_high = Array(repeating: UInt(0), count: HIGH_SYMBOLS)
-
-    init() {
-      LZ_BM_INIT2(&bm_low)
-      LZ_BM_INIT2(&bm_mid)
-      LZ_BM_INIT(&bm_high)
-    }
-
+    var bm_choice1 = [BIT_MODEL_INIT]
+    var bm_choice2 = [BIT_MODEL_INIT]
+    var bm_low = [Int](repeating: BIT_MODEL_INIT, count: POS_STATES * LOW_SYMBOLS)
+    var bm_mid = [Int](repeating: BIT_MODEL_INIT, count: POS_STATES * MID_SYMBOLS)
+    var bm_high = [Int](repeating: BIT_MODEL_INIT, count: HIGH_SYMBOLS)
   }
 
+  static let crcTable : [UInt32] = (0..<256).map { i in
+    var c = UInt32(i)
+    for _ in 0..<8 {
+      c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1
+    }
+    return c
+  }
 
-  func crc_init() {
-    for i in 0 ..< lz_crc.count {
-      var c = i
-      for j in 0 ..< 8 {
-        if (c & 1) != 0 {
-          c = 0xEDB88320 ^ (c >> 1)
-        }
-        else {
-          c >>= 1
-        }
+  // MARK: where the data comes from and goes
+
+  let fin : Int32
+  let fout : Int32
+  let gzi : gzip
+
+  private var input = [UInt8]()
+  private var inputPosition = 0
+  /// Whether it tried to read past the end of the input.
+  private var atEnd = false
+
+  /// The next byte of the input; all ones at the end (as `(uint8_t)getc` gives).
+  private func getc() -> UInt8 {
+    if inputPosition >= input.count {
+      var buf = [UInt8](repeating: 0, count: 64 * 1024)
+      let n = readBytes(fin, &buf, buf.count)
+      if n <= 0 {
+        atEnd = true
+        return 0xFF
       }
-      lz_crc[i] = UInt32(c)
+      input = Array(buf[0..<n])
+      inputPosition = 0
+    }
+    let b = input[inputPosition]
+    inputPosition += 1
+    return b
+  }
+
+  // MARK: the range decoder
+
+  private var code : UInt32 = 0
+  private var range : UInt32 = ~0
+
+  private func rd_create() {
+    code = 0
+    range = ~0
+    for _ in 0..<5 {
+      code = (code << 8) | UInt32(getc())
     }
   }
 
-  func crc_update<C:Collection>(_ crcx : UInt32, _ buf : C) -> UInt32 where C.Element == UInt8 {
-    var crc = crcx
-    for bi in buf {
-      crc = lz_crc[Int(( (crc ^ UInt32(bi) ) & 0xFF) ^ (crc >> 8))]
-    }
-    return crc
-  }
-
-  class range_decoder {
-    var fp : FileDescriptor
-    var code : UInt32 = 0
-    var range : UInt32 = 0
-
-
-    init?(_ fp : FileDescriptor) {
-      self.fp = fp;
-      self.code = 0;
-      self.range = ~0
-      guard let cc = try? fp.readUpToCount(5) else {
-        return nil
+  private func rd_decode(_ num_bits : Int) -> UInt32 {
+    var symbol : UInt32 = 0
+    for _ in 0..<num_bits {
+      range >>= 1
+      symbol <<= 1
+      if code >= range {
+        code -= range
+        symbol |= 1
       }
-      for k in cc {
-        code = (code << 8) | UInt32(k)
-      }
-    }
-
-    func decode(_ num_bits : Int) -> UInt {
-      var symbol = UInt(0)
-      for i in 0 ..< num_bits {
-        range >>= 1
-        symbol <<= 1
-        if code >= range {
-          code -= range
-          symbol |= 1
-        }
-        if range <= 0x00FFFFFF {
-          range <<= 8
-          guard let c = try? fp.readUpToCount(1) else {
-            code = (code << 8) | 0xff
-            continue
-          }
-          let d = c.first ?? 0xff
-          code = (code << 8) | UInt32(d)
-        }
-      }
-
-      return symbol;
-    }
-
-    func decode_bit(_ bm : inout UInt) -> UInt {
-
-      var symbol : UInt
-      let bound = UInt32(range >> len_model.BIT_MODEL_TOTAL_BITS) * UInt32(bm)
-
-      if code < bound {
-        range = bound
-        bm += (len_model.BIT_MODEL_TOTAL - bm) >> len_model.BIT_MODEL_MOVE_BITS
-        symbol = 0
-      }
-      else {
-        range -= bound
-        code -= bound
-        bm -= bm >> len_model.BIT_MODEL_MOVE_BITS
-        symbol = 1
-      }
-
       if range <= 0x00FFFFFF {
         range <<= 8
-        let d = try? fp.readUpToCount(1)
-
-        code = code << 8 | UInt32(d?.first ?? 0xff)
+        code = (code << 8) | UInt32(getc())
       }
-      return symbol
     }
-
-    func decode_tree(_ bm : inout [UInt], _ num_bits : Int ) -> UInt {
-      var symbol = UInt(1)
-
-      for _ in 0 ..< num_bits {
-        symbol = (symbol << 1) | decode_bit(&bm[Int(symbol)]);
-      }
-
-      return symbol - (1 << num_bits)
-    }
-
-    func decode_tree_reversed(_ bm : inout [UInt], _ num_bits : Int) -> UInt {
-      var symbol = decode_tree(&bm, num_bits)
-      var reversed_symbol = UInt(0)
-
-      for i in 0 ..< num_bits {
-        reversed_symbol = (reversed_symbol << 1) | (symbol & 1)
-        symbol >>= 1
-      }
-
-      return reversed_symbol
-    }
-
-    func decode_matched(_ bm : inout [UInt], _ match_byte : Int) -> UInt {
-      var symbol = UInt(1)
-
-      for i in 0 ..< 8 {
-        let match_bit = (match_byte >> i) & 1
-        let bit = decode_bit( &bm[Int(symbol) + (match_bit << 8) + 0x100])
-        symbol = (symbol << 1) | bit;
-        if (match_bit != bit) {
-          while (symbol < 0x100) {
-            symbol = (symbol << 1) | decode_bit(&bm[Int(symbol)])
-          }
-          break
-        }
-      }
-      return UInt(symbol & 0xFF)
-    }
-
-    func decode_len(_ lm : inout len_model, _ pos_state : Int) -> UInt {
-      if (decode_bit( &lm.choice1 ) == 0) {
-        return decode_tree( &lm.bm_low[pos_state], LOW_BITS)
-      }
-
-      if (decode_bit(&lm.choice2) == 0) {
-        return UInt(LOW_SYMBOLS) + decode_tree( &lm.bm_mid[pos_state], MID_BITS)
-      }
-
-      return UInt(LOW_SYMBOLS + MID_SYMBOLS) + decode_tree( &lm.bm_high, HIGH_BITS)
-    }
+    return symbol
   }
 
-  @discardableResult func zflush() -> Int? {
+  private func rd_decode_bit(_ bm : inout [Int], _ index : Int) -> UInt32 {
+    let p = bm[index]
+    let bound = (range >> UInt32(Self.BIT_MODEL_TOTAL_BITS)) &* UInt32(p)
+    let symbol : UInt32
+    if code < bound {
+      range = bound
+      bm[index] = p + ((Self.BIT_MODEL_TOTAL - p) >> Self.BIT_MODEL_MOVE_BITS)
+      symbol = 0
+    } else {
+      range -= bound
+      code -= bound
+      bm[index] = p - (p >> Self.BIT_MODEL_MOVE_BITS)
+      symbol = 1
+    }
+    if range <= 0x00FFFFFF {
+      range <<= 8
+      code = (code << 8) | UInt32(getc())
+    }
+    return symbol
+  }
+
+  private func rd_decode_tree(_ bm : inout [Int], _ base : Int, _ num_bits : Int) -> UInt32 {
+    var symbol : UInt32 = 1
+    for _ in 0..<num_bits {
+      symbol = (symbol << 1) | rd_decode_bit(&bm, base + Int(symbol))
+    }
+    return symbol - (1 << UInt32(num_bits))
+  }
+
+  private func rd_decode_tree_reversed(_ bm : inout [Int], _ base : Int, _ num_bits : Int) -> UInt32 {
+    var symbol = rd_decode_tree(&bm, base, num_bits)
+    var reversed : UInt32 = 0
+    for _ in 0..<num_bits {
+      reversed = (reversed << 1) | (symbol & 1)
+      symbol >>= 1
+    }
+    return reversed
+  }
+
+  private func rd_decode_matched(_ bm : inout [Int], _ base : Int, _ match_byte : Int) -> UInt32 {
+    var symbol : UInt32 = 1
+    for i in stride(from: 7, through: 0, by: -1) {
+      let match_bit = UInt32((match_byte >> i) & 1)
+      let bit = rd_decode_bit(&bm, base + Int(symbol) + Int(match_bit << 8) + 0x100)
+      symbol = (symbol << 1) | bit
+      if match_bit != bit {
+        while symbol < 0x100 {
+          symbol = (symbol << 1) | rd_decode_bit(&bm, base + Int(symbol))
+        }
+        break
+      }
+    }
+    return symbol & 0xFF
+  }
+
+  private func rd_decode_len(_ lm : inout len_model, _ pos_state : Int) -> UInt32 {
+    if rd_decode_bit(&lm.bm_choice1, 0) == 0 {
+      return rd_decode_tree(&lm.bm_low, pos_state * Self.LOW_SYMBOLS, Self.LOW_BITS)
+    }
+    if rd_decode_bit(&lm.bm_choice2, 0) == 0 {
+      return UInt32(Self.LOW_SYMBOLS) + rd_decode_tree(&lm.bm_mid, pos_state * Self.MID_SYMBOLS, Self.MID_BITS)
+    }
+    return UInt32(Self.LOW_SYMBOLS + Self.MID_SYMBOLS) + rd_decode_tree(&lm.bm_high, 0, Self.HIGH_BITS)
+  }
+
+  // MARK: the dictionary
+
+  private let dict_size : Int
+  private let obuf : UnsafeMutablePointer<UInt8>
+  private var pos = 0
+  private var ppos = 0
+  private var spos = 0
+  private var wrapped = false
+  private var crc : UInt32 = ~0
+
+  @discardableResult
+  private func flush() -> Bool {
     let offs = pos - spos
     if offs <= 0 {
-      return nil
+      return false
     }
 
-    let size = offs
-    let subs = Int(spos)..<(Int(spos)+Int(size))
-    crc = crc_update(crc, obuf[subs])
-    guard let k = try? fout.write(obuf[subs]), k == size else {
-      return nil
+    for i in spos..<pos {
+      crc = Self.crcTable[Int((crc ^ UInt32(obuf[i])) & 0xFF)] ^ (crc >> 8)
+    }
+    if gzi.write_retry(fout, obuf + spos, offs) != offs {
+      return false
     }
 
     wrapped = pos >= dict_size
     if wrapped {
-      ppos += spos
+      ppos += pos
       pos = 0
     }
     spos = pos
-    return 0
+    return true
   }
 
-  func destroy() {
-    try? fin.close()
-    try? fout.close()
-    zflush()
-    // free(obuf)
-  }
-
-  init?(_ fin : FileDescriptor, _ fdout : FileDescriptor) {
-    guard let f = try? fin.duplicate() else {
-      return nil
-    }
-    self.fin = f
-
-    guard let f2 = try? fdout.duplicate() else {
-      return nil
-    }
-    self.fout = f2
-
-
-    guard let rdec = range_decoder(fin) else {
-//    if (rd_create(&rdec, fin) == -1) {
-      return nil
-    }
-    self.rdec = rdec
-
-
-    if (lz_crc[0] == 0) {
-      crc_init()
-    }
-
-  }
-
-  func peek(_ ahead : UInt) -> UInt8 {
-    let diff = Int(pos) - Int(ahead) - 1
+  private func peek(_ ahead : UInt32) -> UInt8 {
+    let diff = pos - Int(ahead) - 1
 
     if diff >= 0 {
       return obuf[diff]
@@ -378,242 +278,211 @@ class lz {
     return 0
   }
 
-  func put(_ b : UInt8) {
-    obuf[Int(pos)] = b
+  private func put(_ b : UInt8) {
+    obuf[pos] = b
     pos += 1
     if dict_size == pos {
-      zflush()
+      flush()
     }
   }
 
-  func get_data_position() -> UInt {
-    return ppos + pos
+  private func get_data_position() -> Int { ppos + pos }
+
+  private func get_crc() -> UInt32 { crc ^ 0xffffffff }
+
+  init(_ gzi : gzip, _ fin : Int32, _ fout : Int32, _ dict_size : Int) {
+    self.gzi = gzi
+    self.fin = fin
+    self.fout = fout
+    self.dict_size = dict_size
+    obuf = UnsafeMutablePointer<UInt8>.allocate(capacity: dict_size)
   }
 
-  func get_crc() -> UInt {
-    return UInt(crc) ^ 0xffffffff
+  deinit {
+    obuf.deallocate()
   }
 
+  // MARK: decoding
 
-    func decode_member() -> Bool {
-      var bm_literal = Array(repeating: Array(repeating: UInt(0), count: 0x300), count: 1 << LITERAL_CONTEXT_BITS)
-      var bm_match = Array(repeating: Array(repeating: UInt(0), count: Self.POS_STATES), count: LZ_STATES)
-      var bm_rep = Array(repeating: Array(repeating: UInt(0), count: LZ_STATES), count: 4)
-      var bm_len = Array(repeating: Array(repeating: UInt(0), count: Self.POS_STATES), count: LZ_STATES)
-      var bm_dis_slot = Array(repeating: Array(repeating: UInt(0), count: 1 << DIS_SLOT_BITS), count: LZ_STATES)
-      var bm_dis = Array(repeating: Array(repeating: UInt(0), count: 1), count: MODELED_DISTANCES - Self.DIS_MODEL_END + 1)
-      var bm_align = Array(repeating: UInt(0), count: DIS_ALIGN_SIZE)
+  /// Decodes the member; false if something is wrong with it.
+  private func decode_member() -> Bool {
+    let LZ_STATES = Self.LZ_STATES
+    let POS_STATES = Self.POS_STATES
+    var bm_literal = [Int](repeating: Self.BIT_MODEL_INIT, count: (1 << Self.LITERAL_CONTEXT_BITS) * 0x300)
+    var bm_match = [Int](repeating: Self.BIT_MODEL_INIT, count: LZ_STATES * POS_STATES)
+    var bm_rep = [[Int]](repeating: [Int](repeating: Self.BIT_MODEL_INIT, count: LZ_STATES), count: 4)
+    var bm_len = [Int](repeating: Self.BIT_MODEL_INIT, count: LZ_STATES * POS_STATES)
+    var bm_dis_slot = [Int](repeating: Self.BIT_MODEL_INIT, count: LZ_STATES * (1 << Self.DIS_SLOT_BITS))
+    var bm_dis = [Int](repeating: Self.BIT_MODEL_INIT, count: Self.MODELED_DISTANCES - Self.DIS_MODEL_END + 1)
+    var bm_align = [Int](repeating: Self.BIT_MODEL_INIT, count: Self.DIS_ALIGN_SIZE)
 
-      LZ_BM_INIT2(&bm_literal)
-      LZ_BM_INIT2(&bm_match)
-      LZ_BM_INIT2(&bm_rep)
-      LZ_BM_INIT2(&bm_len)
-      LZ_BM_INIT2(&bm_dis_slot)
-      LZ_BM_INIT2(&bm_dis)
-      LZ_BM_INIT(&bm_align)
+    var match_len_model = len_model()
+    var rep_len_model = len_model()
 
-      var match_len_model = len_model()
-      var rep_len_model = len_model()
+    var rep : [UInt32] = [0, 0, 0, 0]
 
-      let rd = rdec
+    var state = 0
 
-      var rep : [UInt] = [0, 0, 0, 0]
-      var state = 0
-
-      while !finerr {
-        let pos_state = get_data_position() & POS_STATE_MASK
-        // bit 1
-        if (rd.decode_bit( &bm_match[state][Int(pos_state)]) == 0) {
-          let prev_byte = peek(0)
-          let literal_state = prev_byte >> (8 - LITERAL_CONTEXT_BITS);
-
-          if (st_is_char(state)) {
-            put(UInt8(rd.decode_tree( &bm_literal[Int(literal_state)], 8)))
-          }
-          else {
-            let peek = peek(rep[0])
-            put( UInt8(rd.decode_matched( &bm_literal[Int(literal_state)], Int(peek))))
-          }
-          state = st_get_char(state)
-          continue
-        }
-        var len = 0
-        // bit 2
-        if (rd.decode_bit( &bm_rep[0][state]) != 0) {
-          // bit 3
-          if (rd.decode_bit( &bm_rep[1][state]) == 0) {
-            // bit 4
-            if ( rd.decode_bit( &bm_len[state][Int(pos_state)]) == 0) {
-              state = st_get_short_rep(state)
-              put( peek(rep[0]))
-              continue;
-            }
-          } else {
-            let distance : UInt
-            // bit 4
-            if (rd.decode_bit(&bm_rep[2][state]) == 0) {
-              distance = rep[1];
-            }
-            else {
-              // bit 5
-              if (rd.decode_bit(&bm_rep[3][state]) == 0) {
-                distance = rep[2];
-              }
-              else {
-                distance = rep[3];
-                rep[3] = rep[2];
-              }
-              rep[2] = rep[1];
-            }
-            rep[1] = rep[0];
-            rep[0] = distance;
-          }
-          state = st_get_rep(state)
-          len = MIN_MATCH_LEN + Int( rd.decode_len(&rep_len_model, Int(pos_state) ) )
+    while !atEnd {
+      let pos_state = get_data_position() & Self.POS_STATE_MASK
+      // bit 1
+      if rd_decode_bit(&bm_match, state * POS_STATES + pos_state) == 0 {
+        let prev_byte = peek(0)
+        let literal_state = Int(prev_byte) >> (8 - Self.LITERAL_CONTEXT_BITS)
+        let base = literal_state * 0x300
+        if Self.st_is_char(state) {
+          put(UInt8(rd_decode_tree(&bm_literal, base, 8)))
         } else {
-          rep[3] = rep[2]
-          rep[2] = rep[1]
-          rep[1] = rep[0]
-          len = MIN_MATCH_LEN + Int(rd.decode_len(&match_len_model, Int(pos_state)))
-          let len_state = min(len - MIN_MATCH_LEN, STATES - 1)
-          rep[0] = rd.decode_tree( &bm_dis_slot[len_state], DIS_SLOT_BITS)
-          if (rep[0] >= Self.DIS_MODEL_START) {
-            let dis_slot = rep[0];
-            let direct_bits : Int = Int((dis_slot >> 1) - 1)
-            rep[0] = (2 | (dis_slot & 1)) << direct_bits;
-            if (dis_slot < Self.DIS_MODEL_END) {
-              let sub = Int(rep[0] - dis_slot)
-              let k : UInt = rd.decode_tree_reversed( &bm_dis[sub], direct_bits)
-              rep[0] += k
-            }
-            else {
-              rep[0] += rd.decode(Int(direct_bits) - Self.DIS_ALIGN_BITS) << Self.DIS_ALIGN_BITS
-              rep[0] += rd.decode_tree_reversed(&bm_align, Self.DIS_ALIGN_BITS)
-              if (rep[0] == 0xFFFFFFFF) {
-                zflush()
-                return len == MIN_MATCH_LEN;
-              }
-            }
+          let p = Int(peek(rep[0]))
+          put(UInt8(rd_decode_matched(&bm_literal, base, p)))
+        }
+        state = Self.st_get_char(state)
+        continue
+      }
+      var len : Int
+      // bit 2
+      if rd_decode_bit(&bm_rep[0], state) != 0 {
+        // bit 3
+        if rd_decode_bit(&bm_rep[1], state) == 0 {
+          // bit 4
+          if rd_decode_bit(&bm_len, state * POS_STATES + pos_state) == 0 {
+            state = Self.st_get_short_rep(state)
+            put(peek(rep[0]))
+            continue
           }
-          state = st_get_match(state);
-          if (rep[0] >= dict_size ||
-              (rep[0] >= pos && !wrapped)) {
-            zflush()
-            return false
+        } else {
+          var distance : UInt32
+          // bit 4
+          if rd_decode_bit(&bm_rep[2], state) == 0 {
+            distance = rep[1]
+          } else {
+            // bit 5
+            if rd_decode_bit(&bm_rep[3], state) == 0 {
+              distance = rep[2]
+            } else {
+              distance = rep[3]
+              rep[3] = rep[2]
+            }
+            rep[2] = rep[1]
+          }
+          rep[1] = rep[0]
+          rep[0] = distance
+        }
+        state = Self.st_get_rep(state)
+        len = Self.MIN_MATCH_LEN + Int(rd_decode_len(&rep_len_model, pos_state))
+      } else {
+        rep[3] = rep[2]; rep[2] = rep[1]; rep[1] = rep[0]
+        len = Self.MIN_MATCH_LEN + Int(rd_decode_len(&match_len_model, pos_state))
+        let len_state = min(len - Self.MIN_MATCH_LEN, Self.STATES - 1)
+        rep[0] = rd_decode_tree(&bm_dis_slot, len_state * (1 << Self.DIS_SLOT_BITS), Self.DIS_SLOT_BITS)
+        if rep[0] >= UInt32(Self.DIS_MODEL_START) {
+          let dis_slot = rep[0]
+          let direct_bits = Int(dis_slot >> 1) - 1
+          rep[0] = (2 | (dis_slot & 1)) << UInt32(direct_bits)
+          if dis_slot < UInt32(Self.DIS_MODEL_END) {
+            rep[0] = rep[0] &+ rd_decode_tree_reversed(&bm_dis, Int(rep[0] - dis_slot), direct_bits)
+          } else {
+            rep[0] = rep[0] &+ (rd_decode(direct_bits - Self.DIS_ALIGN_BITS) << UInt32(Self.DIS_ALIGN_BITS))
+            rep[0] = rep[0] &+ rd_decode_tree_reversed(&bm_align, 0, Self.DIS_ALIGN_BITS)
+            if rep[0] == 0xFFFFFFFF {
+              flush()
+              return len == Self.MIN_MATCH_LEN
+            }
           }
         }
-        for _ in 0 ..< len {
-          put(peek(rep[0]))
+        state = Self.st_get_match(state)
+        if Int(rep[0]) >= dict_size || (Int(rep[0]) >= pos && !wrapped) {
+          flush()
+          return false
         }
       }
-      zflush()
-      return false;
+      for _ in 0..<len {
+        put(peek(rep[0]))
+      }
     }
-
-  /*
-   * 0-3	CRC32 of the uncompressed data
-   * 4-11 size of the uncompressed data
-   * 12-19 member size including header and trailer
-   */
-  let TRAILER_SIZE = 20
-
-
-  func decode() -> (UInt, UInt)? {
-
-
-    if (!decode_member()) {
-      return nil
-    }
-
-    var trailer = Array(repeating: UInt8(0), count: TRAILER_SIZE)
-
-    for i in 0 ..< TRAILER_SIZE {
-      if let k = fgetc() {
-        trailer[i] = k
-      } else { break }
-    }
-
-    var crc = UInt(0)
-    for i in [3, 2, 1, 0] {
-      crc <<= 8
-      crc += UInt(trailer[i])
-    }
-
-    var data_size = UInt64(0)
-    for i in (4 ... 11).reversed() {
-      data_size <<= 8
-      data_size += UInt64(trailer[i])
-    }
-
-    if (crc != get_crc() || data_size != get_data_position()) {
-      return nil
-    }
-
-    var rv = 0;
-    for i in (12 ... 19).reversed() {
-      rv <<= 8
-      rv += Int(trailer[i])
-    }
-
-    return (UInt(data_size), UInt(rv))
+    flush()
+    return false
   }
 
+  /// 0-3	CRC32 of the uncompressed data
+  /// 4-11 size of the uncompressed data
+  /// 12-19 member size including header and trailer
+  static let TRAILER_SIZE = 20
+
+  /// Decodes; the size of the data and the size of the member, or nil if it isn't a good member.
+  private func decode() -> (UInt, UInt)? {
+    rd_create()
+
+    if !decode_member() {
+      return nil
+    }
+
+    var trailer = [UInt8](repeating: 0, count: Self.TRAILER_SIZE)
+    for i in 0..<trailer.count {
+      trailer[i] = getc()
+    }
+
+    var crc : UInt32 = 0
+    for i in stride(from: 3, through: 0, by: -1) {
+      crc = (crc << 8) &+ UInt32(trailer[i])
+    }
+
+    var data_size : Int64 = 0
+    for i in stride(from: 11, through: 4, by: -1) {
+      data_size = (data_size << 8) &+ Int64(trailer[i])
+    }
+
+    if crc != get_crc() || data_size != Int64(get_data_position()) {
+      return nil
+    }
+
+    var insize : UInt64 = 0
+    for i in stride(from: 19, through: 12, by: -1) {
+      insize = (insize << 8) &+ UInt64(trailer[i])
+    }
+    return (UInt(data_size), UInt(truncatingIfNeeded: insize))
+  }
 
   /*
    * 0-3 magic
    * 4 version
    * 5 coded dict_size
    */
-  let HDR_SIZE = 6
-  let MIN_DICTIONARY_SIZE = (1 << 12)
-  let MAX_DICTIONARY_SIZE = (1 << 29)
+  static let HDR_SIZE = 6
+  static let MIN_DICTIONARY_SIZE = 1 << 12
+  static let MAX_DICTIONARY_SIZE = 1 << 29
 
-  let hdrmagic : [UInt8] = "LZIP\u{01}".map { $0.asciiValue!  }
+  static let hdrmagic : [UInt8] = Array("LZIP".utf8) + [1]
 
-  func get_dict_size(_ c : UInt8) -> Int {
-    var dict_size = 1 << (c & 0x1f)
-    dict_size -= (dict_size >> 2) * ( (Int(c) >> 5) & 0x7)
-    if (dict_size < MIN_DICTIONARY_SIZE || dict_size > MAX_DICTIONARY_SIZE) {
-      return 0;
-    }
-    return dict_size;
-  }
-
-  static func unlz(_ fin : FileDescriptor, _ fout : FileDescriptor, _ pre : [UInt8]) -> (UInt, UInt)? {
-
-    guard let lz = lz(fin, fout) else {
-      return nil
-    }
-
-    defer { lz.destroy() }
-
-    guard let _ = lz.predecode(pre) else {
-      return nil
-    }
-    return lz.decode()
-  }
-
-  func predecode(_ pre : [UInt8]) -> Int? {
-    var header = pre
-
-    guard let nrx = try? fin.readUpToCount(HDR_SIZE-pre.count) else {
-      finerr = true
-      return nil
-    }
-
-    if nrx.isEmpty {
-      return nil
-    } else {
+  static func get_dict_size(_ c : UInt8) -> Int {
+    var dict_size = 1 << Int(c & 0x1f)
+    dict_size -= (dict_size >> 2) * Int((c >> 5) & 0x7)
+    if dict_size < MIN_DICTIONARY_SIZE || dict_size > MAX_DICTIONARY_SIZE {
       return 0
     }
+    return dict_size
+  }
 
-    header.append(contentsOf: nrx)
+  /// Uncompresses an lzip file.
+  static func unlz(_ gzi : gzip, _ fin : FileDescriptor, _ fout : FileDescriptor, _ pre : [UInt8]) -> (UInt, UInt)? {
+    var header = [UInt8](repeating: 0, count: HDR_SIZE)
+    for (i, b) in pre.enumerated() {
+      header[i] = b
+    }
 
-//    if ((nr != izeof(header) - prelen) {
-//          return nil
-//        }
+    let nr = header.withUnsafeMutableBytes { readBytes(fin.rawValue, $0.baseAddress! + pre.count, HDR_SIZE - pre.count) }
+    switch nr {
+      case -1:
+        return nil
+      case 0:
+        return pre.isEmpty ? (0, 0) : nil
+      default:
+        if nr != HDR_SIZE - pre.count {
+          return nil
+        }
+    }
 
-    guard Array(header.prefix(hdrmagic.count)) == hdrmagic else {
+    if Array(header.prefix(hdrmagic.count)) != hdrmagic {
       return nil
     }
 
@@ -622,36 +491,7 @@ class lz {
       return nil
     }
 
-    self.dict_size = dict_size
-    obuf = Array(repeating: UInt8(0), count: dict_size)
-
+    let decoder = lz(gzi, fin.rawValue, fout.rawValue, dict_size)
+    return decoder.decode()
   }
-
-  func fgetc() -> UInt8? {
-    if !readBuffer.isEmpty {
-      return readBuffer.removeFirst()
-    }
-    guard let bf = try? fin.readUpToCount(Int(BUFSIZ)), !bf.isEmpty else {
-      finerr = true
-      return nil
-    }
-    readBuffer = ArraySlice(bf)
-    return readBuffer.removeFirst()
-  }
-
-  /*
-  func fputc(_ c : UInt8) {
-    writeBuffer.append(c)
-    if writeBuffer.count >= BUFSIZ {
-      flush()
-    }
-  }
-
-  func flush() {
-    guard let _ = try? fpOut.write(writeBuffer) else {
-      gzip.maybe_err("write")
-    }
-    writeBuffer.removeAll(keepingCapacity: true)
-  }
-   */
 }

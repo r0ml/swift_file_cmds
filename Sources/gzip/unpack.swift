@@ -63,7 +63,6 @@
  */
 
 import CMigration
-import Darwin
 
 let	PACK_HEADER_LENGTH = 7
 let HTREE_MAXLEVEL = 24
@@ -150,6 +149,7 @@ class unpack_descriptor_t {
    */
   func parse_header(_ inx : FileDescriptor, _ out : FileDescriptor, _ pre : [UInt8]) -> UInt? {
     let hdr = UnsafeMutablePointer<UInt8>.allocate(capacity: PACK_HEADER_LENGTH)	/* buffer for header */
+    defer { hdr.deallocate() }
     //    ssize_t bytesread;		/* Bytes read from the file */
     //    int i, j, thisbyte;
 
@@ -157,11 +157,11 @@ class unpack_descriptor_t {
     hdr.update(from: pre, count: pre.count)
 
     /* Read in and fill the rest bytes of header */
-    guard let bytesread = try? inx.read(into: UnsafeMutableRawBufferPointer(start: hdr + pre.count, count: PACK_HEADER_LENGTH - pre.count)) else {
+    let bytesread = readBytes(inx.rawValue, hdr + pre.count, PACK_HEADER_LENGTH - pre.count)
+    if bytesread < 0 {
       gzip.maybe_err("Error reading pack header")
-      return nil
     }
-    gzip.r.infile_current += UInt(bytesread)
+    gzip.infile_newdata(bytesread)
 
     var bytes_in = UInt(PACK_HEADER_LENGTH)
 
@@ -213,7 +213,7 @@ class unpack_descriptor_t {
     gzip.r.infile_current += UInt(treelevels)
 
     /* Allocate for the symbol table, point symbol_eob at the beginning */
-    symbol = Array(repeating: UInt8(0), count: Int(symbol_size))
+    symbol = Array(repeating: UInt8(0), count: Int(symbol_size) + 1)   /* and the EOB's place */
     symbol_eob = 0
 
     /*
@@ -233,7 +233,7 @@ class unpack_descriptor_t {
           gzip.maybe_errx("Symbol table truncated")
           return nil
         }
-        symbol[tree[i]] = thisbyte
+        symbol[symbol_eob] = thisbyte
         symbol_eob += 1
       }
       gzip.r.infile_current += symbolsin[i]
@@ -293,9 +293,12 @@ class unpack_descriptor_t {
               gzip.maybe_errx("File corrupt")
             }
 
-            let thissymbol = symbol[tree[thislevel] + inlevelindex]
-            // FIXME: did i get this right?
-            if inlevelindex == 0 && bytes_out == uncompressed_size {
+            let symbolIndex = tree[thislevel] + inlevelindex
+            if symbolIndex >= symbol.count {
+              gzip.maybe_errx("File corrupt")
+            }
+            let thissymbol = symbol[symbolIndex]
+            if symbolIndex == symbol_eob && bytes_out == uncompressed_size {
               break outer
             }
 
@@ -312,9 +315,10 @@ class unpack_descriptor_t {
             }
           }
         }
+      } else {
+        break outer
       }
     }
-  finished:
     if (bytes_out != uncompressed_size) {
       gzip.maybe_errx("Premature EOF")
     }
@@ -339,6 +343,8 @@ class unpack_descriptor_t {
     }
     decode(&bytes_in)
     descriptor_fini()
+    _ = try? inx.close()
+    _ = try? out.close()
 
     /* If we reached here, the unpack was successful */
     return (uncompressed_size, bytes_in)
@@ -349,24 +355,25 @@ class unpack_descriptor_t {
     if !readBuffer.isEmpty {
       return readBuffer.removeFirst()
     }
-    guard let bf = try? fpIn.readUpToCount(Int(BUFSIZ)), !bf.isEmpty else {
+    var bf = [UInt8](repeating: 0, count: 8192)
+    let n = readBytes(fpIn.rawValue, &bf, bf.count)
+    if n <= 0 {
       return nil
     }
-    readBuffer = ArraySlice(bf)
+    readBuffer = bf[0..<n]
     return readBuffer.removeFirst()
   }
 
   func fputc(_ c : UInt8) {
     writeBuffer.append(c)
-    if writeBuffer.count >= BUFSIZ {
+    if writeBuffer.count >= 8192 {
       flush()
     }
   }
 
   func flush() {
-    guard let _ = try? fpOut.write(writeBuffer) else {
+    if gzip.write_retry(fpOut.rawValue, writeBuffer, writeBuffer.count) != writeBuffer.count {
       gzip.maybe_err("write")
-      return
     }
     writeBuffer.removeAll(keepingCapacity: true)
   }

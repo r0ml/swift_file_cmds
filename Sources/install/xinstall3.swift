@@ -6,7 +6,7 @@
  *
  * Copyright (c) 2012, 2013 SRI International
  * Copyright (c) 1987, 1993
- *  The Regents of the University of California.  All rights reserved.
+ *	The Regents of the University of California.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -34,434 +34,314 @@
  */
 
 import CMigration
-import Darwin
-import CommonCrypto
-import VIS
 
 extension xinstall {
-/*
- * compare --
- *  Compare two files; non-zero means files differ.
- *  Compute digest and return its address in *dresp
- *  unless it points to pre-computed digest.
- */
-func compare(_ from_fd : FileDescriptor, _ from_name : FilePath, _ from_len : size_t,
-             _ to_fd : FileDescriptor, _ to_name : FilePath, _ to_len : size_t) -> (Bool, [UInt8]?) {
-  /*int rv;
-  int do_digest;
-  DIGEST_CTX ctx;
-*/
 
-  if (from_len != to_len) {
-    return (true, nil)
-  }
-
-  // FIXME: if the dresp argument is nil, don't do digest
-  let do_digest = options.digesttype != .NONE
-
-  var digestor : (any Digestor)? = nil
-  var rv = true
-
-  if from_len <= MAX_CMP_SIZE {
-/*    static char *buf, *buf1, *buf2;
-    static size_t bufsize;
-    int n1, n2;
-*/
-     if do_digest {
-      switch options.digesttype {
-        case .SHA1: digestor = SHA1()
-        case .SHA256: digestor = SHA256()
-        case .SHA512: digestor = SHA512()
-        case .NONE: digestor = nil
-      }
-    }
-
-
-      /*
-       * Note that buf and bufsize are static. If
-       * malloc() fails, it will fail at the start
-       * and not copy only some files.
-       */
-    var bufsize : Int = Int(BUFSIZE_SMALL)
-      if (sysconf(_SC_PHYS_PAGES) > PHYSPAGES_THRESHOLD) {
-        bufsize = min(BUFSIZE_MAX, Int(MAXPHYS) * 8)
-      }
-    var buf1 = Array(repeating: UInt8(0), count: bufsize)
-    var buf2 = Array(repeating: UInt8(0), count: bufsize)
-
-     let _ = try? from_fd.seek(offset: 0, from: .start)
-    let _ = try? to_fd.seek(offset: 0, from: .start)
-
-    rv = false
-    while !rv {
-      if let n1 = (withUnsafeMutableBytes(of: &buf1) { try? from_fd.read(into: $0 ) }) {
-        if (n1 == 0) {  break }    /* EOF */
-        if let n2 = (withUnsafeMutableBytes(of: &buf2) { try? to_fd.read(into: $0) } ) {
-          if n2 == n1 {
-            rv = buf1[0..<n1] == buf2[0..<n2]
-          }
-        }
-        digestor?.update(Array(buf1[0..<n1]) )
-        continue
-      }
-      rv = true
-    }
-    let _ = try? from_fd.seek(offset: 0, from: .start)
-    let _ = try? to_fd.seek(offset: 0, from: .start)
-  }
-
-  let digest = digestor?.finalize()
-  return (rv, digest)
-}
-
-/*
- * create_tempfile --
- *  create a temporary file based on path and open it
- */
-  func create_tempfile(_ path : FilePath) -> (FileDescriptor?, FilePath) {
-    let temp = path.removingLastComponent().appending("INS@XXXXXX")
-    var ts = temp.string
-    let fd = mkstemp(&ts)
-    return (fd < 0 ? nil : FileDescriptor(rawValue: fd), FilePath(String(ts)))
-  }
-
-/*
- * copy --
- *  copy from one file to another
- */
-  func copy(_ from_fd : FileDescriptor, _ from_name : FilePath, _ to_fd : FileDescriptor, _ to_name : FilePath, _ size : UInt) -> [UInt8]? {
-    /*  static char *buf = NULL;
-     static size_t bufsize;
-     int nr, nw;
-     int serrno;
-     //    #ifndef BOOTSTRAP_XINSTALL
-     ssize_t ret;
-     // #endif
-     DIGEST_CTX ctx;
-     */
-
-    /* Rewind file descriptors. */
-    guard let _ = try? from_fd.seek(offset: 0, from: .start) else {
-      err(Int(EX_OSERR), "lseek: \(from_name.string)")
-    }
-    guard let _ = try? to_fd.seek(offset: 0, from: .start) else {
-      err(Int(EX_OSERR), "lseek: \(to_name.string)")
-    }
-
-    var digestor : (any Digestor)? = nil
+  /// A new digest of the type asked for (nil for none).
+  func makeDigestor() -> (any Digestor)? {
     switch options.digesttype {
-      case .SHA1: digestor = SHA1()
-      case .SHA256: digestor = SHA256()
-      case .SHA512: digestor = SHA512()
-      case .NONE: digestor = nil
+      case .SHA1: return SHA1()
+      case .SHA256: return SHA256()
+      case .SHA512: return SHA512()
+      case .NONE: return nil
+    }
+  }
+
+  /*
+   * compare --
+   *  Compare two files; true means files differ.
+   *  Compute digest and return it unless one was already worked out.
+   */
+  func compare(_ from_fd : Int32, _ from_name : String, _ from_len : Int,
+               _ to_fd : Int32, _ to_name : String, _ to_len : Int, _ existing : String?) -> (differs : Bool, digest : String?) {
+    if from_len != to_len {
+      return (true, existing)
     }
 
-    //    #ifndef BOOTSTRAP_XINSTALL
-    /* Try copy_file_range() if no digest is requested */
-    if options.digesttype == .NONE {
-      let ret = Darwin.fcopyfile(from_fd.rawValue, to_fd.rawValue, nil, UInt32(COPYFILE_DATA | COPYFILE_DATA_SPARSE))
+    var digestor : (any Digestor)? = existing == nil ? makeDigestor() : nil
+    var rv = false
 
-      if (ret == 0) {
-        if (options.safecopy && fsync(to_fd.rawValue) == -1) {
-          let serrno = errno;
-          unlink(to_name.string)
-          errno = serrno;
-          err(Int(EX_OSERR), "fsync failed for \(to_name)")
+    if from_len <= MAX_CMP_SIZE {
+      let bufsize = transferBufferSize()
+      var buf1 = [UInt8](repeating: 0, count: bufsize)
+      var buf2 = [UInt8](repeating: 0, count: bufsize)
+
+      _ = rewindDescriptor(from_fd)
+      _ = rewindDescriptor(to_fd)
+      while !rv {
+        let n1 = readDescriptor(from_fd, into: &buf1)
+        if n1 == 0 {
+          break    /* EOF */
+        } else if n1 > 0 {
+          buf2.withUnsafeMutableBytes { _ in }
+          let n2 = readDescriptor(to_fd, into: &buf2, count: n1)
+          if n2 == n1 {
+            rv = buf1[0..<n1] != buf2[0..<n2]
+          } else {
+            rv = true    /* out of sync */
+          }
+          digestor?.update(buf1[0..<n1])
+        } else {
+          rv = true    /* read failure */
         }
-        return digestor?.finalize()
       }
+      _ = rewindDescriptor(from_fd)
+      _ = rewindDescriptor(to_fd)
+    } else {
+      rv = true    /* don't bother in this case */
+    }
 
-      if (errno != ENOTSUP) {
-        let serrno = errno;
-        unlink(to_name.string)
-        errno = serrno;
-        err(Int(EX_OSERR), to_name.string)
+    if let digestor, !rv {
+      var d = digestor
+      return (rv, hexString(d.finalize()))
+    }
+    return (rv, existing)
+  }
+
+  /*
+   * create_tempfile --
+   *  create a temporary file based on path and open it
+   */
+  func create_tempfile(_ path : String) -> (OpenResult, String) {
+    let b = Array(path.utf8)
+    let dir = b.lastIndex(of: 0x2F).map { String(decoding: b[...$0], as: UTF8.self) } ?? ""
+    let (r, temp) = makeTemporaryFile(dir + "INS@XXXXXX")
+    return (r, temp)
+  }
+
+  /*
+   * copy --
+   *  copy from one file to another
+   */
+  func copy(_ from_fd : Int32, _ from_name : String, _ to_fd : Int32, _ to_name : String, _ size : Int) -> String? {
+    /* Rewind file descriptors. */
+    var e = rewindDescriptor(from_fd)
+    if e != 0 { quit(EX_OSERR_CODE, e, "lseek: \(from_name)") }
+    e = rewindDescriptor(to_fd)
+    if e != 0 { quit(EX_OSERR_CODE, e, "lseek: \(to_name)") }
+
+    var digestor = makeDigestor()
+    var copiedAll = false
+
+    /* Try a fast copy if no digest is requested */
+    if options.digesttype == .NONE {
+      e = copyData(from: from_fd, to: to_fd)
+      if e == 0 {
+        copiedAll = true
+      } else if e != ENOTSUP_CODE {
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, e, to_name)
       }
       /* Fall back */
     }
-    // #endif
 
-    /*
-     * Note that buf and bufsize are static. If
-     * malloc() fails, it will fail at the start
-     * and not copy only some files.
-     */
-    var bufsize = Int(BUFSIZE_SMALL)
-    if (sysconf(_SC_PHYS_PAGES) > PHYSPAGES_THRESHOLD) {
-      bufsize = min(BUFSIZE_MAX, Int(MAXPHYS) * 8)
-    }
-
-    var buf = Array(repeating: UInt8(0), count: bufsize)
-
-    while true {
-      guard let nr = (withUnsafeMutableBytes(of: &buf) { try? from_fd.read(into: $0) }) else {
-        let serrno = errno;
-        unlink(to_name.string)
-        errno = serrno;
-        err(Int(EX_OSERR), from_name.string)
-      }
-      if nr == 0 { break }
-      let nw = try? to_fd.write(buf[0..<nr])
-      guard nw == nr else {
-        let serrno = errno
-        unlink(to_name.string)
-        if let nw {
-          errx(Int(EX_OSERR), "short write to \(to_name.string): \(nw) bytes written, \(size) bytes asked to write")
-        } else {
-          errno = serrno
-          err(Int(EX_OSERR), to_name.string)
-        }
-      }
-      digestor?.update(buf[0..<nr])
-    }
-    if options.safecopy && fsync(to_fd.rawValue) == -1 {
-      let serrno = errno;
-      unlink(to_name.string)
-      errno = serrno;
-      err(Int(EX_OSERR), "fsync failed for \(to_name.string)")
-    }
-    return digestor?.finalize()
-  }
-
-/*
- * strip --
- *  Use strip(1) to strip the target file.
- *  Just invoke strip(1) on to_name if from_name is NULL, else try
- *  to run "strip -o to_name from_name" and return 0 on failure.
- *  Return 1 on success and assign result of digest_file(to_name)
- *  to *dresp.
- */
-func strip(_ to_name : FilePath, _ to_fd : FileDescriptor, _ from_name : FilePath?) async -> (Bool, [UInt8]?) {
-//  const char *stripbin;
-//  const char *args[5];
-//  char *prefixed_from_name;
-//  pid_t pid;
-//  int error, serrno, status;
-
-//  prefixed_from_name = NULL;
-  let stripbin = Environment["STRIPBIN"] ?? "strip"
-
-  var args = [stripbin]
-  if let from_name {
-    args.append("-o")
-    args.append(to_name.string)
-
-    /* Prepend './' if from_name begins with '-' */
-    if from_name.string.first == "-" {
-      args.append("./\(from_name.string)")
-    } else {
-      args.append(from_name.string)
-    }
-  } else {
-    args.append(to_name.string)
-  }
-
-  // FIXME: do I need to pass in the environment?
-  var p : DarwinProcess.Output
-  do {
-    p = try await DarwinProcess().run(stripbin, args: args)
-  } catch(let e) {
-    let ec = (e as? POSIXErrno)?.code ?? -1
-    unlink(to_name.string)
-    errno = ec
-    err( Int( ec == EAGAIN || ec == EPROCLIM || ec == ENOMEM ? EX_TEMPFAIL : EX_OSERR), "spawn \(stripbin)")
-  }
-
-  if p.code != 0 {
-    if let from_name {
-      return (false, nil)
-    }
-    unlink(to_name.string)
-    errx(Int(EX_SOFTWARE), "strip command \(stripbin) failed on \(to_name.string)")
-  }
-  if let from_name, options.safecopy, fsync(to_fd.rawValue) == -1 {
-    let serrno = errno
-    unlink(to_name.string)
-    errno = serrno
-    err(Int(EX_OSERR), "fsync failed for \(to_name.string)")
-  }
-  return (true, digest_file(to_name, options.digesttype))
-}
-
-/*
- * install_dir --
- *  build directory hierarchy
- */
-func install_dir(_ pathx : FilePath) {
-
-  var path = FilePath("/")
-  var px = pathx.components
-  // FIXME: replace all this nonsense with  FilePath.createDirectory(pathx, 0o0755)  ??
-  for p in px {
-    var tried_mkdir = false
-    path.append(p)
-  again:
-    while true {
-      do {
-        let sb = try path.stat(followTargetSymlink: true)
-        if sb.type == .directory {
-          errx(Int(EX_OSERR), "\(path) exists but is not a directory")
-        }
-      } catch(let e) {
-        if e.rawValue != ENOENT || tried_mkdir {
-          err(Int(EX_OSERR), "stat \(path)")
-        }
-        if mkdir(path.string, 0o0755) < 0 {
-          tried_mkdir = true
-          if errno == EEXIST {
-            continue again
+    if !copiedAll {
+      let bufsize = transferBufferSize()
+      var buf = [UInt8](repeating: 0, count: bufsize)
+      var nr = 0
+      while true {
+        nr = readDescriptor(from_fd, into: &buf)
+        if nr <= 0 { break }
+        let nw = writeDescriptor(to_fd, from: buf, count: nr)
+        if nw != nr {
+          _ = unlinkPath(to_name)
+          if nw >= 0 {
+            errx(EX_OSERR_CODE, "short write to \(to_name): \(nw) bytes written, \(size) bytes asked to write")
+          } else {
+            quit(EX_OSERR_CODE, Int32(-nw), to_name)
           }
-          err(Int(EX_OSERR), "mkdir \(path)")
         }
-        if options.verbose != 0 {
-          print("install: mkdir \(path)")
-        }
+        digestor?.update(buf[0..<nr])
       }
-      break again
+      if nr != 0 {
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, Int32(-nr), from_name)
+      }
     }
+
+    if options.safecopy {
+      let se = syncDescriptor(to_fd)
+      if se != 0 {
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, se, "fsync failed for \(to_name)")
+      }
+    }
+    if var d = digestor {
+      return hexString(d.finalize())
+    }
+    return nil
   }
 
-  if !options.dounpriv {
-    let u = options.uid ?? UserID(NO_ID)
-    let g = options.gid ?? GroupID(NO_ID)
-
-    if (options.gid != nil || options.uid != nil) && 0 != chown(path.string, u.rawValue, g.rawValue) {
-      warn("chown \(u):\(g) \(path)")
-    }
-    /* XXXBED: should we do the chmod in the dounpriv case? */
-    if chmod(path.string, options.mode) != 0 {
-      let k = String(options.mode, radix: 8)
-      warn("chmod \(k) \(path)")
-    }
-  }
-  metadata_log(path, "dir", nil, nil, nil, 0);
-}
-
-/*
- * metadata_log --
- *  if metafp is not NULL, output mtree(8) full path name and settings to
- *  metafp, to allow permissions to be set correctly by other tools,
- *  or to allow integrity checks to be performed.
- */
-func metadata_log(_ path : FilePath, _ type : String, _ ts : (DateTime, DateTime)?,
-                  _ slink : FilePath? , _ digestresult : [UInt8]?, _ size : UInt,
-                  override: (FilePermissions, String?, String?, String?)? = nil) {
-  let extra = [ " ", "\t", "\n", "\\", "#", "\0"]
-
-  /*    const char *p;
-   char *buf;
-   size_t buflen, destlen;
-   struct flock metalog_lock;
+  /*
+   * strip --
+   *  Use strip(1) to strip the target file.
+   *  Just invoke strip(1) on to_name if from_name is nil, else try
+   *  to run "strip -o to_name from_name" and return false on failure.
+   *  Return true on success, with the digest of to_name.
    */
+  func strip(_ to_name : String, _ to_fd : Int32, _ from_name : String?, _ existing : String?) async -> (Bool, String?) {
+    let stripbin = Environment["STRIPBIN"] ?? "strip"
 
-  var mode = FilePermissions(rawValue: options.mode)
-  var owner = options.owner
-  var group = options.group
-  var fflags = options.fflags
-
-  if let override { (mode, owner, group, fflags) = override }
-
-  guard var metafp = options.metafp else {
-    return
-  }
-
-  let metafile = options.metafile!
-
-  /* Buffer for strsnvis(3), used for both path and slink. */
-/*  buflen = strlen(path);
-  if (slink && strlen(slink) > buflen) {
-    buflen = strlen(slink);
-  }
-  buflen = 4 * buflen + 1;
-  if ((buf = malloc(buflen)) == NULL) {
-    warn(nil)
-    return;
-  }
-*/
-
-  /* Lock log file. */
-  var metalog_lock = flock()
-  metalog_lock.l_start = 0;
-  metalog_lock.l_len = 0;
-  metalog_lock.l_whence = Int16(SEEK_SET)
-  metalog_lock.l_type = Int16(F_WRLCK)
-  if -1 == fcntl(metafp.rawValue, F_SETLKW, &metalog_lock) {
-    warn("can't lock \(metafile)")
-    return
-  }
-  let VIS_OCTAL = Int32(1)
-  let VIS_CSTYLE = Int32(2)
-
-  /* Remove destdir. */
-  var p = path;
-  // FIXME: I can do this with components
-  if let destdir = options.destdir {
-    if destdir == p.string.prefix(destdir.count) && (p.string.count == destdir.count || p.string.dropFirst(destdir.count).first == "/") {
-      p = FilePath(String(p.string.dropFirst(destdir.count)))
+    var args : [String]
+    if let from_name {
+      /* Prepend './' if from_name begins with '-' */
+      args = ["-o", to_name, from_name.utf8.first == 0x2D ? "./\(from_name)" : from_name]
+    } else {
+      args = [to_name]
     }
-  }
-  var k = p.string
-  while k.first == "/" {
-    k.removeFirst()
-  }
-  p = FilePath(k)
 
-  let kk = k.utf8
-  let bufs : String = withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4 * kk.count + 1) { ptr in
-    k.withCString { src in
-      let _ : Int32 = VIS.strsnvis(ptr.baseAddress!, ptr.count, src, VIS_OCTAL, extra)
-      return String(cString: ptr.baseAddress!)
+    guard let program = findExecutable(stripbin) else {
+      _ = unlinkPath(to_name)
+      quit(EX_OSERR_CODE, ENOENT_CODE, "spawn \(stripbin)")
     }
-  }
 
-  let pstr = bufs
-  let px = pstr.isEmpty ? "" : "/"
-  /* Print details. */
-  print(".\(px)\(pstr) type=\(type)", terminator: "", to: &metafp)
+    let status : Int
+    do {
+      let p = try await DarwinProcess().run(program, args: args,
+                                            output: (FileDescriptor.standardOutput, FileDescriptor.standardError))
+      status = Int(p.code)
+    } catch {
+      let ec = (error as? POSIXErrno)?.code ?? EIO_CODE
+      _ = unlinkPath(to_name)
+      quit(ec == EAGAIN_CODE || ec == EPROCLIM_CODE || ec == ENOMEM_CODE ? EX_TEMPFAIL_CODE : EX_OSERR_CODE, ec, "spawn \(stripbin)")
+    }
 
-  if let owner {
-    print(" uname=\(owner)", terminator: "", to: &metafp)
-  }
-  if let group {
-    print(" gname=\(group)", terminator: "", to: &metafp)
-  }
-  print(" mode=\(String(mode.rawValue, radix: 8))", terminator: "", to: &metafp)
-  if let slink {
-    let sss = slink.string.utf8
-    let bufs : String = withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4 * sss.count + 1) { ptr in
-      slink.string.withCString { src in
-        let _ : Int32 = VIS.strsnvis(ptr.baseAddress!, ptr.count, src, VIS_CSTYLE, nil) // extra
-        return String(cString: ptr.baseAddress!)
+    if status != 0 {
+      if from_name != nil {
+        return (false, existing)
+      }
+      _ = unlinkPath(to_name)
+      errx(EX_SOFTWARE_CODE, "strip command \(stripbin) failed on \(to_name)")
+    }
+    if from_name != nil && options.safecopy {
+      let e = syncDescriptor(to_fd)
+      if e != 0 {
+        _ = unlinkPath(to_name)
+        quit(EX_OSERR_CODE, e, "fsync failed for \(to_name)")
       }
     }
-    print(" link=\(bufs)", terminator: "", to: &metafp)
+    return (true, digest_file(to_name, options.digesttype))
   }
-  if type.first == "f" { /* type=file */
-    print(" size=\(size)", terminator: "", to: &metafp)
-  }
-  if let ts, options.dopreserve {
-    let tx = String(ts.1.nanosecs)
-    let txy = String(repeating: "0", count: 9-tx.count)+tx
-    print(" time=\(ts.1).\(txy)", terminator: "", to: &metafp)
-  }
-  if let digestresult, let digest = options.digest {
-    print(" \(digest)=\(digestresult)", terminator: "", to: &metafp)
-  }
-  if let fflags {
-    print(" flags=\(fflags)", terminator: "", to: &metafp)
-  }
-  if let tags = options.tags {
-    print(" tags=\(tags)", terminator: "", to: &metafp)
-  }
-  print("", to: &metafp)
-  /* Flush line. */
-//    fflush(metafp);
 
-  /* Unlock log file. */
-  metalog_lock.l_type = Int16(F_UNLCK)
-  if -1 == fcntl(metafp.rawValue, F_SETLKW, &metalog_lock) {
-    warn("can't unlock \(metafile)")
-  }
-}
+  /*
+   * install_dir --
+   *  build directory hierarchy
+   */
+  func install_dir(_ path : String) {
+    let b = Array(path.utf8)
+    var p = 0
+    while true {
+      if p >= b.count || (p != 0 && b[p] == 0x2F) {
+        let prefix = String(decoding: b[0..<p], as: UTF8.self)
+        var tried_mkdir = false
+        again: while true {
+          switch lookupNode(prefix, followLinks: true) {
+            case .failed(let e):
+              if e != ENOENT_CODE || tried_mkdir {
+                quit(EX_OSERR_CODE, e, "stat \(prefix)")
+              }
+              let me = makeDirectory(prefix, mode: 0o755)
+              if me != 0 {
+                tried_mkdir = true
+                if me == EEXIST_CODE {
+                  continue again
+                }
+                quit(EX_OSERR_CODE, me, "mkdir \(prefix)")
+              }
+              if options.verbose {
+                print("install: mkdir \(prefix)")
+              }
+            case .found(let sb):
+              if sb.kind != .directory {
+                errx(EX_OSERR_CODE, "\(prefix) exists but is not a directory")
+              }
+          }
+          break
+        }
+        if p >= b.count { break }
+      }
+      p += 1
+    }
 
+    if !options.dounpriv {
+      if options.gid != NO_ID || options.uid != NO_ID {
+        let e = changeOwner(path, uid: options.uid, gid: options.gid)
+        if e != 0 {
+          warnc(e, "chown \(options.uid):\(options.gid) \(path)")
+        }
+      }
+      /* XXXBED: should we do the chmod in the dounpriv case? */
+      let e = changeMode(path, mode: options.mode)
+      if e != 0 {
+        warnc(e, "chmod \(String(options.mode, radix: 8)) \(path)")
+      }
+    }
+    metadata_log(path, "dir", nil, nil, nil, 0)
+  }
+
+  /*
+   * metadata_log --
+   *  if there is a log, output mtree(8) full path name and settings to
+   *  it, to allow permissions to be set correctly by other tools,
+   *  or to allow integrity checks to be performed.
+   */
+  func metadata_log(_ path : String, _ type : String,
+                    _ ts : (accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int))?,
+                    _ slink : String?, _ digestresult : String?, _ size : Int,
+                    mode overrideMode : UInt32? = nil, owner overrideOwner : String? = nil,
+                    group overrideGroup : String? = nil, fflags overrideFflags : String? = nil) {
+    guard let fd = options.metafd else { return }
+
+    let isOverride = overrideMode != nil
+    let mode = overrideMode ?? options.mode
+    let owner = isOverride ? overrideOwner : options.owner
+    let group = isOverride ? overrideGroup : options.group
+    let fflags = isOverride ? overrideFflags : options.fflags
+
+    /* Lock log file. */
+    let le = lockDescriptor(fd, unlock: false)
+    if le != 0 {
+      warnc(le, "can't lock \(options.metafile ?? "")")
+      return
+    }
+
+    /* Remove destdir. */
+    var p = Array(path.utf8)[...]
+    if let destdir = options.destdir {
+      let d = Array(destdir.utf8)
+      if p.starts(with: d) && (p.count == d.count || p[p.startIndex + d.count] == 0x2F) {
+        p = p.dropFirst(d.count)
+      }
+    }
+    while p.first == 0x2F { p = p.dropFirst() }
+    let escaped = logEscaped(String(decoding: p, as: UTF8.self), cStyle: false)
+
+    /* Print details. */
+    var line = ".\(escaped.isEmpty ? "" : "/")\(escaped) type=\(type)"
+    if let owner { line += " uname=\(owner)" }
+    if let group { line += " gname=\(group)" }
+    line += " mode=\(mode == 0 ? "0" : "0" + String(mode, radix: 8))"
+    if let slink {
+      line += " link=\(logEscaped(slink, cStyle: true))"
+    }
+    if type.first == "f" { /* type=file */
+      line += " size=\(size)"
+    }
+    if let ts, options.dopreserve {
+      let ns = String(ts.modified.nanoseconds)
+      line += " time=\(ts.modified.seconds).\(String(repeating: "0", count: max(0, 9 - ns.count)) + ns)"
+    }
+    if let digestresult, let digest = options.digest {
+      line += " \(digest)=\(digestresult)"
+    }
+    if let fflags { line += " flags=\(fflags)" }
+    if let tags = options.tags { line += " tags=\(tags)" }
+    writeText(line + "\n", to: fd)
+
+    /* Unlock log file. */
+    let ue = lockDescriptor(fd, unlock: true)
+    if ue != 0 {
+      warnc(ue, "can't unlock \(options.metafile ?? "")")
+    }
+  }
 }

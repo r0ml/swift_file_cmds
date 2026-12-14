@@ -35,7 +35,6 @@
  */
 
 import CMigration
-import Darwin
 import CLibLZMA
 import zlib
 
@@ -45,7 +44,7 @@ let IO_BUFFER_SIZE = 8192
 class Unxz {
   var gzi : gzip
 
-  static let bufferSize = max(Int(BUFSIZ), Int(IO_BUFFER_SIZE))
+  static let bufferSize = IO_BUFFER_SIZE
   var ibuf = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
   var obuf = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
 
@@ -54,16 +53,6 @@ class Unxz {
   }
 
   func unxz(_ i : FileDescriptor, _ o : FileDescriptor, _ pre : [UInt8]) -> (UInt, UInt)? {
-
-    /*
-     lzma_stream strm = LZMA_STREAM_INIT;
-     static const int flags = LZMA_TELL_UNSUPPORTED_CHECK|LZMA_CONCATENATED;
-     lzma_ret ret;
-     off_t bytes_out, bp;
-     uint8_t ibuf[BUFSIZ];
-     uint8_t obuf[BUFSIZ];
-     */
-
     var strm = lzma_stream()
     var action : lzma_action = LZMA_RUN
 
@@ -72,49 +61,45 @@ class Unxz {
     let LZMA_CONCATENATED = 0x08
     let flags = UInt32(LZMA_TELL_UNSUPPORTED_CHECK | LZMA_CONCATENATED)
 
-
     ibuf.update(from: pre, count: pre.count)
-    strm.next_in = UnsafePointer<UInt8>(ibuf) + pre.count
-    strm.avail_in = pre.count
-
-    guard let j = try? i.read(into: UnsafeMutableRawBufferPointer(start: ibuf + strm.avail_in, count: Self.bufferSize)) else {
+    strm.next_in = UnsafePointer<UInt8>(ibuf)
+    let first = readBytes(i.rawValue, ibuf + pre.count, Self.bufferSize - pre.count)
+    if first < 0 {
       gzi.maybe_err("read failed")
-      return nil
     }
-
-    gzi.r.infile_current += UInt(j)
-    strm.avail_in += j
+    gzi.infile_newdata(first)
+    strm.avail_in = first + pre.count
     var bytes_in = UInt(strm.avail_in)
 
-    let ret2 = lzma_stream_decoder(&strm, UINT64_MAX, flags)
+    let ret2 = lzma_stream_decoder(&strm, UInt64.max, flags)
     if ret2 != LZMA_OK {
-      gzi.maybe_errx("Can't initialize decoder (\(ret2))")
+      gzi.maybe_errx("Can't initialize decoder (\(ret2.rawValue))")
     }
 
     strm.next_out = nil
     strm.avail_out = 0
     let ret = lzma_code(&strm, LZMA_RUN)
     if ret != LZMA_OK {
-      gzi.maybe_errx("Can't read headers (\(ret)")
+      gzi.maybe_errx("Can't read headers (\(ret.rawValue))")
     }
 
     var bytes_out = UInt(0)
-    strm.next_out = obuf;
+    strm.next_out = obuf
     strm.avail_out = Self.bufferSize
 
     while true {
       gzi.check_siginfo()
       if strm.avail_in == 0 {
         strm.next_in = UnsafePointer<UInt8>(ibuf)
-        guard let j = try? i.read(into: UnsafeMutableRawBufferPointer(start: ibuf, count: Self.bufferSize)) else {
+        let n = readBytes(i.rawValue, ibuf, Self.bufferSize)
+        if n < 0 {
           gzi.maybe_err("read failed")
-          return nil
-        }
-        if j == 0 {
+        } else if n == 0 {
           action = LZMA_FINISH
         } else {
-          gzi.r.infile_current += UInt(strm.avail_in)
-            bytes_in += UInt(strm.avail_in)
+          strm.avail_in = n
+          gzi.infile_newdata(n)
+          bytes_in += UInt(n)
         }
       }
 
@@ -123,41 +108,36 @@ class Unxz {
       // Write and check write error before checking decoder error.
       // This way as much data as possible gets written to output
       // even if decoder detected an error.
-      if (strm.avail_out == 0 || ret != LZMA_OK) {
-        let  write_size = Self.bufferSize - strm.avail_out
+      if strm.avail_out == 0 || ret != LZMA_OK {
+        let write_size = Self.bufferSize - strm.avail_out
 
-        guard let _ = try? o.write(UnsafeRawBufferPointer(start: obuf, count: write_size)) else {
-          gzi.maybe_err("write failed");
-          return nil
+        if gzi.write_retry(o.rawValue, obuf, write_size) != write_size {
+          gzi.maybe_err("write failed")
         }
 
-        strm.next_out = obuf;
+        strm.next_out = obuf
         strm.avail_out = Self.bufferSize
-        bytes_out += UInt(write_size);
+        bytes_out += UInt(write_size)
       }
 
       if ret != LZMA_OK {
         if ret == LZMA_STREAM_END {
           // Check that there's no trailing garbage.
-          if strm.avail_in != 0 {
+          if strm.avail_in != 0 || readBytes(i.rawValue, ibuf, 1) != 0 {
             ret = LZMA_DATA_ERROR
-          }
-          if let j = try? i.read(into: UnsafeMutableRawBufferPointer(start: ibuf, count: 1)), j > 0 {
-            ret = LZMA_DATA_ERROR;
-          }
-          else {
+          } else {
             lzma_end(&strm)
             return (bytes_out, bytes_in)
           }
         }
 
-        var msg : String
+        let msg : String
         switch ret {
           case LZMA_MEM_ERROR:
-            msg = POSIXErrno(ENOMEM).localizedDescription
+            msg = "Cannot allocate memory"
 
           case LZMA_FORMAT_ERROR:
-            msg = "File format not recognized";
+            msg = "File format not recognized"
 
           case LZMA_OPTIONS_ERROR:
             // FIXME: Better message?
@@ -170,10 +150,10 @@ class Unxz {
             msg = "Unexpected end of input"
 
           case LZMA_MEMLIMIT_ERROR:
-            msg = "Reached memory limit";
+            msg = "Reached memory limit"
 
           default:
-            msg = "Unknown error (\(ret))"
+            gzi.maybe_errx("Unknown error (\(ret.rawValue))")
         }
         gzi.maybe_errx(msg)
       }
@@ -301,9 +281,12 @@ class Unxz {
     // The Index currently being decoded
     var this_index : OpaquePointer? = nil
 
+    var succeeded = false
     defer {
       lzma_end(&strm)
-      lzma_index_end(combined_index, nil)
+      if !succeeded {
+        lzma_index_end(combined_index, nil)
+      }
       lzma_index_end(this_index, nil)
     }
 
@@ -339,11 +322,11 @@ class Unxz {
         buf = b
 
         // Stream Padding is always a multiple of four bytes.
-        let bi = withUnsafeBytes(of: &buf) { p in
-          p.assumingMemoryBound(to: UInt32.self)[0..<3]
+        func word(_ n : Int) -> UInt32 {
+          buf.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: n * 4, as: UInt32.self) }
         }
         var i = 2
-        if bi[i] != 0 {
+        if word(i) != 0 {
           break
         }
 
@@ -355,7 +338,7 @@ class Unxz {
           stream_padding += 4;
           pos -= 4;
           i -= 1
-        } while i >= 0 && bi[i] == 0
+        } while i >= 0 && word(i) == 0
       }
 
       // Decode the Stream Footer.
@@ -385,7 +368,7 @@ class Unxz {
       pos -= Int64(index_size)
 
       // Decode the Index.
-      guard LZMA_OK == lzma_index_decoder(&strm, &this_index, UINT64_MAX) else {
+      guard LZMA_OK == lzma_index_decoder(&strm, &this_index, UInt64.max) else {
         return true
       }
 
@@ -478,9 +461,8 @@ class Unxz {
 
     } while (pos > 0);
 
-    lzma_end(&strm);
-
     // All OK. Make combined_index available to the caller.
+    succeeded = true
     xfi.idx = combined_index
     return false;
 /*

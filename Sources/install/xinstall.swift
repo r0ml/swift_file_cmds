@@ -34,35 +34,12 @@
  */
 
 import CMigration
-import Darwin
-import CommonCrypto
-
 
 let BACKUP_SUFFIX = ".old"
 
 @main struct xinstall : ShellCommand {
 
-  /*
-   * Memory strategy threshold, in pages: if physmem is larger than this, use a
-   * large buffer.
-   */
-  let PHYSPAGES_THRESHOLD = 32*1024
-
-  /* Maximum buffer size in bytes - do not allow it to grow larger than this. */
-  let BUFSIZE_MAX = 2*1024*1024
-
-  /*
-   * Small (default) buffer size in bytes. It's inefficient for this to be
-   * smaller than MAXPHYS.
-   */
-  let BUFSIZE_SMALL = MAXPHYS
-
-  /*
-   * We need to build xinstall during the bootstrap stage when building on a
-   * non-FreeBSD system. Linux does not have the st_flags and st_birthtime
-   * members in struct stat so we need to omit support for changing those fields.
-   */
-
+  /* The biggest file that is compared, rather than just copied. */
   let MAX_CMP_SIZE = 16 * 1024 * 1024
 
   struct LinkTypes : OptionSet {
@@ -78,29 +55,8 @@ let BACKUP_SUFFIX = ".old"
   struct IFlags : OptionSet {
     var rawValue : UInt32
 
-
     static let DIRECTORY = Self(rawValue: 0x01)		/* Tell install it's a directory. */
     static let SETFLAGS	= Self(rawValue: 0x02)		/* Tell install to set flags. */
-  }
-
-  let NOCHANGEBITS : FileFlags = [.userImmutable, .userAppend, .systemImmutable, .systemAppend]
-
-  /*
-   typedef union {
-   #ifdef WITH_DIGESTS
-   #ifdef WITH_MD5
-   MD5_CTX		MD5;
-   #endif
-   #ifdef WITH_RIPEMD160
-   RIPEMD160_CTX	RIPEMD160;
-   #endif
-   SHA1_CTX	SHA1;
-   SHA256_CTX	SHA256;
-   SHA512_CTX	SHA512;
-   #endif /* WITH_DIGESTS */
-   }	DIGEST_CTX;
-   */
-  protocol DIGEST_CTX {
   }
 
   enum Digest : Int32 {
@@ -121,8 +77,8 @@ let BACKUP_SUFFIX = ".old"
   }
 
   struct CommandOptions {
-    var gid : GroupID?
-    var uid : UserID?
+    var gid : UInt32 = NO_ID
+    var uid : UInt32 = NO_ID
     var dobackup = false
     var docompare = false
     var dodir = false
@@ -131,7 +87,7 @@ let BACKUP_SUFFIX = ".old"
     var dostrip = false
     var dounpriv = false
     var safecopy = false
-    var verbose = 0
+    var verbose = false
 
     var haveopt_f = false
     var haveopt_g = false
@@ -150,82 +106,36 @@ let BACKUP_SUFFIX = ".old"
     var destdir : String?
     var suffix = BACKUP_SUFFIX
 
-    var metafp : FileDescriptor?
+    var metafd : Int32?
     var iflags : IFlags = []
-    var fset : FileFlags = []
-    var mode : mode_t = 0
-    
+    var fset : UInt32 = 0
+    var mode : UInt32 = 0o755    // S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH
+
     var args : [String] = []
-  }
-  /*
-   static FILE *metafp;
-   static const char *group, *owner;
-   #ifdef WITH_DIGESTS
-   static char *destdir, *digest, *fflags, *metafile, *tags;
-   #else
-   static char *destdir, *fflags, *metafile, *tags;
-   #endif
-   */
-
-
-  /*
-   * Replace the digest_* functions with the DIGEST_NONE equivalents.  init and
-   * update will do nothing, while end returns NULL.
-   */
-
-  /* Uses param to avoid warnings. */
-  /*
-   #define	digest_init(c)		((void)c)
-   #define	digest_update(c, d, l)
-   #define	digest_file(n)		(NULL)
-   #define	digest_end(c, b)	(NULL)
-   #endif
-   */
-
-  func uid_from_user(_ name : String) -> UInt? {
-    if let pp = getpwnam(name) {
-      return UInt(pp.pointee.pw_uid)
-    }
-    /* The caller will attempt numeric conversion. */
-    return nil
-  }
-
-  func gid_from_group(_ name : String) -> UInt? {
-    if let gp = getgrnam(name) {
-      return UInt(gp.pointee.gr_gid)
-    }
-    /* The caller will attempt numeric conversion. */
-    return nil
   }
 
   var options : CommandOptions!
 
+  /*
+   * parseid --
+   *  parse uid or gid from arg into id, returning nil if it isn't one
+   */
+  func parseid(_ name : String) -> UInt32? {
+    UInt32(name)
+  }
+
   func parseOptions() throws(CmdErr) -> CommandOptions {
-    /*    struct stat from_sb, to_sb;
-     mode_t *set;
-     u_long fset;
-     int ch, no_target;
-     char *p;
-     const char *to_name;
-
-     fset = 0;
-     iflags = 0;
-     set = NULL;
-     group = owner = NULL;
-     */
-
-    var setx : UnsafeMutableRawPointer?
-
     var options = CommandOptions()
+    var modeChange : ModeChange?
     let go = BSDGetopt("B:bCcD:df:g:h:l:M:m:N:o:pSsT:Uv")
-    while let (k,v) = try go.getopt() {
+    do throws(CmdErr) {
+     while let (k,v) = try go.getopt() {
       switch k {
         case "B":
           options.suffix = v
           fallthrough
         case "b":
           options.dobackup = true
-
         case "C":
           options.docompare = true
         case "c":
@@ -269,11 +179,10 @@ let BACKUP_SUFFIX = ".old"
           options.metafile = v
         case "m":
           options.haveopt_m = true
-          guard let s = setmode(v) else {
-            errx(Int(EX_USAGE), "invalid file mode: \(v)")
+          guard let change = ModeChange.compile(v) else {
+            errx(EX_USAGE_CODE, "invalid file mode: \(v)")
           }
-          setx = s
-
+          modeChange = change
         case "o":
           options.haveopt_o = true
           options.owner = v
@@ -289,172 +198,178 @@ let BACKUP_SUFFIX = ".old"
         case "U":
           options.dounpriv = true
         case "v":
-          options.verbose = 1
+          options.verbose = true
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(EX_USAGE_CODE)
       }
+     }
+    } catch {
+      throw CmdErr(EX_USAGE_CODE, error.message)
     }
     options.args = go.remaining
 
     /* some options make no sense when creating directories */
     if options.dostrip && options.dodir {
-      throw CmdErr(1, "-d and -s may not be specified together")
+      warnx("-d and -s may not be specified together")
+      throw CmdErr(EX_USAGE_CODE)
     }
 
     /*
      * Default permissions based on whether we're a directory or not, since
      * an +X may mean that we need to set the execute bit.
      */
-    if let setx {
-      options.mode = getmode(setx, options.dodir ? FileType.directory.rawValue : 0) // & ~S_IFDIR;
+    let directoryType = UInt32(0o040000)
+    if let modeChange {
+      options.mode = modeChange.apply(to: options.dodir ? directoryType : 0) & ~directoryType
     }
-    free(setx)
 
-    if let _ = Environment["DONTSTRIP"] {
-      warnx("DONTSTRIP set - will not strip installed binaries");
+    if Environment["DONTSTRIP"] != nil {
+      warnx("DONTSTRIP set - will not strip installed binaries")
       options.dostrip = false
     }
 
     /* must have at least two arguments, except when creating directories */
     if options.args.isEmpty || (options.args.count == 1 && !options.dodir) {
-      throw CmdErr(1)
+      throw CmdErr(EX_USAGE_CODE)
     }
-
 
     if let d = options.digest {
-      if let x = Digest(d) {
-        options.digesttype = x
-      } else {
-        throw CmdErr(1, "unknown digest '\(d)'")
+      guard let x = Digest(d) else {
+        warnx("unknown digest `\(d)'")
+        throw CmdErr(EX_USAGE_CODE)
       }
+      options.digesttype = x
     }
 
-
     /* get group and owner id's */
-    if let g = options.group,
-       !options.dounpriv {
-      if let gid = gid_from_group(g) {
-        options.gid = GroupID(UInt32(gid))
+    if let g = options.group, !options.dounpriv {
+      if let gid = groupID(named: g) {
+        options.gid = gid
       } else {
         guard let id = parseid(g) else {
           errx(1, "unknown group \(g)")
         }
-        options.gid = GroupID(UInt32(id))
+        options.gid = id
       }
     } else {
-      options.gid = nil
+      options.gid = NO_ID
     }
 
     if let o = options.owner, !options.dounpriv {
-      if let uid = uid_from_user(o) {
-        options.uid = UserID(UInt32(uid))
+      if let uid = userID(named: o) {
+        options.uid = uid
       } else {
-        if let id = parseid(o) {
-          options.uid = UserID(UInt32(id))
-        } else {
+        guard let id = parseid(o) else {
           errx(1, "unknown user \(o)")
         }
+        options.uid = id
       }
     } else {
-      options.uid = nil
+      options.uid = NO_ID
     }
 
     if let ff = options.fflags, !options.dounpriv {
       guard let f = strtofflags(ff) else {
-        errx(Int(EX_USAGE), "\(ff): invalid flag")
+        errx(EX_USAGE_CODE, "\(ff): invalid flag")
       }
-      options.fset = f.0
+      options.fset = f.0.rawValue
       options.iflags.insert(.SETFLAGS)
     }
 
-    let m = options.metafile
-    if m == nil {
-      options.digesttype = .NONE
-    }
-
     if let m = options.metafile {
-      if let metafp = try? FileDescriptor.open(m, .writeOnly, options: [.append] ) {
-        options.metafp = metafp
-      } else {
-        warn("open \(m)")
+      switch openLog(m) {
+        case .opened(let fd):
+          options.metafd = fd
+        case .failed(let e):
+          warnc(e, "open \(m)")
       }
+    } else {
+      options.digesttype = .NONE
     }
 
     return options
   }
 
+  /// Prints the usage message and quits (`usage()` of the C original).
+  func quitWithUsage() -> Never {
+    var stderr = FileDescriptor.standardError
+    print(usage, to: &stderr)
+    exit(EX_USAGE_CODE)
+  }
 
   func runCommand() async throws(CmdErr) {
-
+    var args = options.args
 
     if options.dodir {
-      for argv in options.args {
-        install_dir(FilePath(argv))
+      for argv in args {
+        install_dir(argv)
       }
-      exit(EX_OK);
+      exit(EX_OK_CODE)
     }
 
-    var to_name = FilePath(options.args.last!)
-    var to_sb = try? to_name.stat(followTargetSymlink: true)
-    if to_sb != nil, to_sb!.type == .directory {
+    let to_name = args.last!
+    var to_sb = lookupNode(to_name, followLinks: true)
+    if let sb = to_sb.stat, sb.kind == .directory {
       if options.dolink.contains(.SYMBOLIC) {
-        to_sb = try? to_name.stat(followTargetSymlink: false)
-        guard let to_sb else {
-          err(Int(EX_OSERR), "\(to_name) vanished")
+        to_sb = lookupNode(to_name, followLinks: false)
+        guard let lsb = to_sb.stat else {
+          warnc(to_sb.failure, "\(to_name) vanished")
+          exit(EX_OSERR_CODE)
         }
-        if to_sb.type == .symbolicLink {
-          if options.args.count != 2 {
-            errno = ENOTDIR
-            err(Int(EX_CANTCREAT), to_name.string)
+        if lsb.kind == .symlink {
+          if args.count != 2 {
+            warnc(ENOTDIR_CODE, to_name)
+            exit(EX_CANTCREAT_CODE)
           }
-          await install(FilePath(options.args[0]), to_name, options.fset, options.iflags);
-          exit(EX_OK);
+          await install(args[0], to_name, options.fset, options.iflags)
+          exit(EX_OK_CODE)
         }
       }
-      for argv in options.args.dropLast() {
-        await install(FilePath(argv), to_name, options.fset, options.iflags.union(.DIRECTORY))
+      args.removeLast()
+      for argv in args {
+        await install(argv, to_name, options.fset, options.iflags.union(.DIRECTORY))
       }
-      exit(EX_OK);
+      exit(EX_OK_CODE)
     }
 
     /* can't do file1 file2 directory/file */
-    if options.args.count != 2 {
-      if to_sb == nil {
-        warnx("target directory '\(to_name)' does not exist")
-      }
-      else {
+    if args.count != 2 {
+      if to_sb.stat == nil {
+        warnx("target directory `\(to_name)' does not exist")
+      } else {
         warnx("target `\(to_name)' is not a directory")
       }
-      throw CmdErr(1, usage)
+      quitWithUsage()
     }
 
-    if to_sb != nil && options.dolink.isEmpty {
-      let argv = FilePath(options.args[0])
-      guard let from_sb = try? argv.stat(followTargetSymlink: true) else {
-        err(Int(EX_OSERR), argv.string)
-      }
-      if to_sb!.type != .regular {
-        errno = EFTYPE
-        err(Int(EX_OSERR), to_name.string)
-      }
-      if to_sb!.deviceID == from_sb.deviceID && to_sb!.inode == from_sb.inode {
-        errx(Int(EX_USAGE), "\(argv.string) and \(to_name.string) are the same file")
+    if let tsb = to_sb.stat, options.dolink.isEmpty {
+      let argv = args[0]
+      switch lookupNode(argv, followLinks: true) {
+        case .failed(let e):
+          warnc(e, argv)
+          exit(EX_OSERR_CODE)
+        case .found(let from_sb):
+          if tsb.kind != .regular {
+            warnc(EFTYPE_CODE, to_name)
+            exit(EX_OSERR_CODE)
+          }
+          if tsb.device == from_sb.device && tsb.inode == from_sb.inode {
+            errx(EX_USAGE_CODE, "\(argv) and \(to_name) are the same file")
+          }
       }
     }
-    await install(FilePath(options.args.first!), to_name, options.fset, options.iflags)
-    exit(EX_OK)
-    /* NOTREACHED */
+    await install(args[0], to_name, options.fset, options.iflags)
+    exit(EX_OK_CODE)
   }
-
 
   /*
    * usage --
    *  print a usage message and die
    */
   var usage = """
-  usage: install [-bCcpSsUv] [-f flags] [-g group] [-m mode] [-o owner]
+usage: install [-bCcpSsUv] [-f flags] [-g group] [-m mode] [-o owner]
                [-M log] [-D dest] [-h hash] [-T tags]
                [-B suffix] [-l linkflags] [-N dbdir]
                file1 file2
@@ -465,7 +380,6 @@ let BACKUP_SUFFIX = ".old"
        install -dU [-vU] [-g group] [-m mode] [-N dbdir] [-o owner]
                [-M log] [-D dest] [-h hash] [-T tags]
                directory ...
-  """
+"""
 
 }
-

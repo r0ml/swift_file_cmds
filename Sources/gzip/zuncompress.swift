@@ -41,75 +41,24 @@
  * $FreeBSD$
  */
 
-/* This file is #included by gzip.c */
 
 import CMigration
-import Darwin
 
-//  static off_t total_compressed_bytes;
-//  static size_t compressed_prelen;
-//  static char *compressed_pre;
+/// The state of a decompression of a `compress(1)` (.Z) file.
+final class s_zstate {
+  let gzip : gzip
+  let fp : FileDescriptor			/* where the compressed data comes from */
 
-class s_zstate {
-  var gzip : gzip
-  var fp : FileDescriptor			/* File stream for I/O */
-  var mode : Character = "r"    			/* r or w */
-  var n_bits : Int = 0			/* Number of bits/code. */
-  var maxbits : Int = 0			/* User settable max # bits/code. */
-  var maxcode : code_int = 0 /* Maximum code, given n_bits. */
-  var maxmaxcode : code_int = 0 /* Should NEVER generate this code. */
-  var htab = Array(repeating: UInt8(0), count: HSIZE)
-  var codetab = Array(repeating: UInt16(0), count: HSIZE)
-  var hsize : code_int = 0		/* For dynamic table sizing. */
-  var free_ent : code_int		/* First unused entry. */
-  /*
-   * Block compression parameters -- after all codes are used up,
-   * and compression rate changes, start over.
-   */
-  var block_compress : Bool = false
-  var clear_flg = false
-  var ratio : Int = 0
-  var checkpoint : count_int = 0
-  var offset : Int = 0
-  var in_count : Int = 0	/* Length of input. */
-  var bytes_out : Int = 0	/* Length of compressed output. */
-  var out_count : Int = 0	/* # of codes output (for debugging). */
-  var buf = Array(repeating: UInt8(0), count: BITS)
+  /// The error code, if it stopped on a bad stream or an error reading it (what `ferror` would have said).
+  var error : Int32 = 0
 
-  // write parameters
-  var fcode : Int = 0
-  var ent : code_int = 0
-  var hsize_reg : code_int = 0
-  var hshift : Int = 0
-
-  // read parameters
-  var stackp : Int = 0
-  var finchar : UInt8 = 0
-  var code : code_int = 0
-  var oldcode : code_int?
-  var incode : code_int = 0
-  var roffset : Int = 0
-  var size : Int = 0
-  var state : State 
-
-  var gbuf = Array(repeating: UInt8(0), count: BITS)
-
-  var compressed_pre : [UInt8] = []
   var total_compressed_bytes : UInt = 0
-
-  // iinstance variables above, constants below
+  var compressed_pre : [UInt8] = []	/* what was read already */
 
   static let BITS = 16    /* Default bits. */
-  static let HSIZE = 69001    /* 95% occupancy */ /* XXX may not need HSIZE */
   let BIT_MASK = 0x1f    /* Defines for third byte of header. */
   let BLOCK_MASK = 0x80
-  let CHECK_GAP = 10000    /* Ratio check interval. */
   let BUFSIZE = 64 * 1024
-
-  /*
-   * Masks 0x40 and 0x20 are free.  I think 0x20 should mean that there is
-   * a fourth header byte (for expansion).
-   */
   let INIT_BITS = 9  /* Initial number of bits/code. */
 
   /*
@@ -119,254 +68,167 @@ class s_zstate {
   let FIRST = 257    /* First free entry. */
   let CLEAR = 256    /* Table clear output code. */
 
-
-  func MAXCODE(_ n_bits : Int) -> Int { return  (1 << n_bits) - 1 }
-
-  typealias code_int = Int
-  typealias count_int = Int
-
   let magic_header : [UInt8] = [0x1f, 0x9d]
-
   let rmask : [UInt8] = [0x00, 0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff]
 
-  enum State {   /* State of computation */
-    case START
-    case MIDDLE
-    case END
+  // The table
+  var prefixOf = [UInt16](repeating: 0, count: 1 << BITS)
+  var suffixOf = [UInt8](repeating: 0, count: 1 << BITS)
+  var n_bits = 0			/* Number of bits/code. */
+  var maxbits = 0			/* Maximum # bits/code. */
+  var maxcode = 0 /* Maximum code, given n_bits. */
+  var maxmaxcode = 0 /* Should NEVER generate this code. */
+  var free_ent = 0		/* First unused entry. */
+  var block_compress = false
+  var clear_flg = false
+  var gbuf = [UInt8](repeating: 0, count: BITS + 1)   /* one more: the last read masks away all of what it reads */
+  var roffset = 0
+  var size = 0
+
+  init(_ gzip : gzip, _ fd : FileDescriptor) {
+    self.gzip = gzip
+    self.fp = fd
   }
 
-
-
-
-
-
-
-  func zuncompress(_ out : FileDescriptor, _ pre : [UInt8]) -> (UInt, UInt)? {
-
-    var bout = UInt(0)
-
-    /* XXX */
-    compressed_pre = pre
-
-    while true {
-      let buf = UnsafeMutableRawBufferPointer.allocate(byteCount: BUFSIZE, alignment: 8)
-      defer { buf.deallocate() }
-      guard let bin = try? fp.read(into: buf) else {
-        return nil
-      }
-      if bin == 0 { break }
-      guard gzip.options.tflag else {
-        return nil
-      }
-
-      guard let _ = try? out.write( buf[0..<bin] ) else {
-        return nil
-      }
-      bout += UInt(bin)
-    }
-
-    let compressed_bytes = total_compressed_bytes
-    return (bout, compressed_bytes)
+  static func zdopen( _ gzip : gzip, _ fd : FileDescriptor) -> s_zstate {
+    s_zstate(gzip, fd)
   }
 
   func zclose() -> Int {
     /* We leave the caller to close the fd passed to zdopen() */
-    return 0;
+    return 0
   }
 
-  static func zdopen( _ gzip : gzip, _ fd : FileDescriptor) -> s_zstate {
-    return s_zstate(gzip, fd)
-    //      return funopen(zs, zread, nil, nil, zclose);
-  }
+  func MAXCODE(_ n_bits : Int) -> Int { (1 << n_bits) - 1 }
 
-  init(_ gzip : gzip, _ fd : FileDescriptor) {
-    state = .START
-
-    self.gzip = gzip
-
-    /* XXX we can get rid of some of these */
-    hsize = Self.HSIZE			/* For dynamic table sizing. */
-    free_ent = 0			/* First unused entry. */
-    block_compress = true
-    clear_flg = false			/* XXX we calloc()'d this structure why = 0? */
-    ratio = 0
-    checkpoint = CHECK_GAP
-    in_count = 1			/* Length of input. */
-    out_count = 0			/* # of codes output (for debugging). */
-
-    roffset = 0
-    size = 0
-
-    /*
-     * Layering compress on top of stdio in order to provide buffering,
-     * and ensure that reads and write work with the data specified.
-     */
-
-
-    fp = fd
-  }
-
-  /*
-   * Decompress read.  This routine adapts to the codes in the file building
-   * the "string" table on-the-fly; requiring no table to be stored in the
-   * compressed file.  The tables used herein are shared with those of the
-   * compress() routine.  See the definitions above.
-   */
-  func zread(_ rbp : inout [UInt8], _ num : Int) -> Int? {
-    //    u_int count, i;
-    //    u_char *bp, header[3];
-
-    if (num == 0) {
-      return (0);
+  /// Reads up to `count` bytes: what was read already first, then the file.  Fewer than that at the end of the file.
+  private func fetch(_ count : Int) -> [UInt8] {
+    var result = Array(compressed_pre.prefix(count))
+    compressed_pre.removeFirst(result.count)
+    if result.count < count {
+      var more = [UInt8](repeating: 0, count: count - result.count)
+      let n = gzip.read_retry(fp.rawValue, &more, more.count)
+      if n < 0 {
+        error = lastError()
+      } else {
+        result += more.prefix(n)
+      }
     }
+    return result
+  }
 
-    var count = num;
-    var bp = 0
-    var gotomiddle = state == .MIDDLE
-    switch state {
-      case .START:
-        state = .MIDDLE
-        break;
-      case .MIDDLE:
-        gotomiddle = true
-      case .END:
-        return num - count
-    }
+  /// Uncompresses to `out` (nothing is written for -t).  Returns the uncompressed and compressed sizes; nil if it
+  /// couldn't write.  If the stream is bad (or can't be read) what had come so far is written, and `error` is set.
+  func zuncompress(_ out : FileDescriptor, _ pre : [UInt8]) -> (UInt, UInt)? {
+    compressed_pre = pre
+    var bout : UInt = 0
+    var obuf = [UInt8]()
+    obuf.reserveCapacity(BUFSIZE)
 
-
-
-    if !gotomiddle {
-
-      var header = compressed_pre.prefix(3)
-      compressed_pre.removeFirst(header.count)
-      /* Check the magic number */
-
-      if header.count < 3 {
-        guard let header2 = try? fp.readUpToCount(3-header.count) else {
-          errno = EFTYPE
-          return nil
+    func flush() -> Bool {
+      if !obuf.isEmpty {
+        if !gzip.options.tflag && gzip.write_retry(out.rawValue, obuf, obuf.count) != obuf.count {
+          return false
         }
-        header.append(contentsOf: header2)
+        bout += UInt(obuf.count)
+        obuf.removeAll(keepingCapacity: true)
       }
+      return true
+    }
 
-      guard Array(header.prefix(magic_header.count)) == magic_header else {
-        errno = EFTYPE
-        return nil
+    /* Check the magic number */
+    let header = fetch(3)
+    if error == 0 {
+      if header.count != 3 || Array(header.prefix(2)) != magic_header {
+        error = EFTYPE_CODE
+      } else {
+        total_compressed_bytes = 0
+        maxbits = Int(header[2])	/* Set -b from file. */
+        block_compress = (maxbits & BLOCK_MASK) != 0
+        maxbits &= BIT_MASK
+        maxmaxcode = 1 << maxbits
+        if maxbits > Self.BITS || maxbits < 12 {
+          error = EFTYPE_CODE
+        }
       }
+    }
 
-      total_compressed_bytes = 0
-      maxbits = Int(header[magic_header.count]);	/* Set -b from file. */
-      block_compress = 0 != (maxbits & BLOCK_MASK)
-      maxbits &= BIT_MASK;
-      maxmaxcode = 1 << maxbits;
-      if (maxbits > Self.BITS || maxbits < 12) {
-        errno = EFTYPE;
-        return (-1);
-      }
+    if error == 0 {
       /* As above, initialize the first 256 entries in the table. */
       n_bits = INIT_BITS
       maxcode = MAXCODE(n_bits)
-      for i in 0..<256 {
-        codetab[i] = 0
-        htab[i] = UInt8(i)
+      for c in 0..<256 {
+        prefixOf[c] = 0
+        suffixOf[c] = UInt8(c)
       }
       free_ent = block_compress ? FIRST : 256
 
-      oldcode = nil
-      stackp = 1 << Self.BITS // de_stack
-    }
+      var oldcode = -1
+      var finchar : UInt8 = 0
+      var stack = [UInt8]()
 
-    while true {
-
-      if !gotomiddle {
-        guard var code = getcode() else {
-          break
-        }
-
+      while error == 0, var code = getcode(), code > -1 {
         if code == CLEAR && block_compress {
-          for i in 0..<256 {
-            codetab[i] = 0
+          for c in 0..<256 {
+            prefixOf[c] = 0
           }
           clear_flg = true
           free_ent = FIRST
-          oldcode = nil
+          oldcode = -1
           continue
         }
-        incode = code;
+        let incode = code
 
         /* Special case for KwKwK string. */
         if code >= free_ent {
-          // FIXME: is this right?
-          guard code <= free_ent else {
+          if code > free_ent || oldcode == -1 {
             /* Bad stream. */
-            errno = EFTYPE
-            return nil
+            error = EFTYPE_CODE
+            break
           }
-          guard let oldcode else {
-            errno = EFTYPE
-            return nil
-          }
-          htab[stackp] = finchar // *stackp++ = finchar;
-          stackp += 1
+          stack.append(finchar)
           code = oldcode
         }
-        /*
-         * The above condition ensures that code < free_ent.
-         * The construction of tab_prefixof in turn guarantees that
-         * each iteration decreases code and therefore stack usage is
-         * bound by 1 << BITS - 256.
-         */
 
         /* Generate output characters in reverse order. */
-        while (code >= 256) {
-          htab[stackp] = htab[code]
-          stackp += 1
-          code = s_zstate.code_int(codetab[code])
+        while code >= 256 {
+          stack.append(suffixOf[code])
+          code = Int(prefixOf[code])
         }
-        htab[stackp] = htab[code]
-        finchar = htab[code]
-        stackp += 1
-      }
-      /* And put them out in forward order.  */
-    middle:
-      repeat {
-        if count == 0 {
-          return num
+        finchar = suffixOf[code]
+        stack.append(finchar)
+
+        /* And put them out in forward order.  */
+        while let c = stack.popLast() {
+          obuf.append(c)
+          if obuf.count >= BUFSIZE && !flush() {
+            return nil
+          }
         }
-        count -= 1
-        stackp -= 1
-        rbp[bp] = htab[stackp]
-        bp += 1
-      } while stackp > (1 << Self.BITS) // de_stack
 
-      /* Generate the new entry. */
-      code = free_ent
-      if let oldcode, code < maxmaxcode {
-        codetab[code] = UInt16(oldcode)
-        htab[code] = UInt8(finchar)
-        free_ent = code + 1;
+        /* Generate the new entry. */
+        code = free_ent
+        if code < maxmaxcode && oldcode != -1 {
+          prefixOf[code] = UInt16(truncatingIfNeeded: oldcode)
+          suffixOf[code] = finchar
+          free_ent = code + 1
+        }
+
+        /* Remember previous code. */
+        oldcode = incode
       }
-
-      /* Remember previous code. */
-      oldcode = incode
     }
-    state = .END
 
-    return (num - count);
+    if !flush() {
+      return nil
+    }
+    return (bout, total_compressed_bytes)
   }
 
   /*-
-   * Read one code from the standard input.  If EOF, return -1.
-   * Inputs:
-   * 	stdin
-   * Outputs:
-   * 	code or -1 is returned.
+   * Read one code from the input.  If EOF, return -1.
    */
-  func getcode() -> code_int? {
-    //    code_int gcode;
-    //    int r_off, bits, i;
-    //    char_type *bp;
-
+  func getcode() -> Int? {
     var bp = 0
     if clear_flg || roffset >= size || free_ent > maxcode {
       /*
@@ -376,10 +238,9 @@ class s_zstate {
        */
       if free_ent > maxcode {
         n_bits += 1
-        if (n_bits == maxbits) {	/* Won't get any bigger now. */
+        if n_bits == maxbits {	/* Won't get any bigger now. */
           maxcode = maxmaxcode
-        }
-        else {
+        } else {
           maxcode = MAXCODE(n_bits)
         }
       }
@@ -388,38 +249,35 @@ class s_zstate {
         maxcode = MAXCODE(n_bits)
         clear_flg = false
       }
-      /* XXX */
-      var i = 0
-      while i < n_bits && compressed_pre.count != 0 {
-        gbuf[i] = compressed_pre.removeFirst()
+      let block = fetch(n_bits)
+      if block.isEmpty {			/* End of file. */
+        return -1
       }
-      guard let s = try? fp.read(into: withUnsafeMutableBytes(of: &gbuf[i...]) { $0 } ) else {
-        return nil
+      for (i, b) in block.enumerated() {
+        gbuf[i] = b
       }
-      size = s + i
       roffset = 0
 
-      total_compressed_bytes += UInt(size)
+      total_compressed_bytes += UInt(block.count)
 
       /* Round size down to integral number of codes. */
-      size = (size << 3) - (n_bits - 1)
+      size = (block.count << 3) - (n_bits - 1)
     }
     var r_off = roffset
     var bits = n_bits
 
     /* Get to the first byte. */
     bp += (r_off >> 3)
-    r_off &= 7;
+    r_off &= 7
 
     /* Get first part (low order bits). */
     var gcode = Int(gbuf[bp]) >> r_off
     bp += 1
-
-    bits -= (8 - r_off);
-    r_off = 8 - r_off;	/* Now, roffset into gcode word. */
+    bits -= (8 - r_off)
+    r_off = 8 - r_off	/* Now, roffset into gcode word. */
 
     /* Get any 8 bit parts in the middle (<=1 for up to 16 bits). */
-    if (bits >= 8) {
+    if bits >= 8 {
       gcode |= Int(gbuf[bp]) << r_off
       bp += 1
       r_off += 8
@@ -428,7 +286,7 @@ class s_zstate {
 
     /* High order bits. */
     gcode |= Int(gbuf[bp] & rmask[bits]) << r_off
-    roffset += n_bits;
+    roffset += n_bits
 
     return gcode
   }
