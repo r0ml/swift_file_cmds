@@ -35,62 +35,44 @@
  * SUCH DAMAGE.
  */
 
+
 import CMigration
-import Darwin
 
 let HUMANVALSTR_LEN = 5
 let NO_PRINT = 1
 
 extension ls {
 
-
   func IS_NOPRINT(_ p : FTSEntry) -> Bool {
     return p.number == NO_PRINT
   }
 
-  /* Most of these are taken from <sys/stat.h> */
-  enum Colors : Int {
-    case DIR			/* directory */
-    case LNK			/* symbolic link */
-    case SOCK			/* socket */
-    case FIFO			/* pipe */
-    case EXEC			/* executable */
-    case BLK			/* block special */
-    case CHR			/* character special */
-    case SUID			/* setuid executable */
-    case SGID			/* setgid executable */
-    case WSDIR		/* directory writeble to others, with sticky
-                   * bit */
-    case WDIR			/* directory writeble to others, without
-                   * sticky bit */
-    case DATALESS		/* dataless file */
+  /// The whole mode word of a file (its type and its permissions).
+  func modeBits(_ sp : Stat) -> UInt32 { UInt32(sp.permissions.rawValue) }
 
-    case NUMCOLORS		/* just a place-holder */
+  /// `%*ju`: the number, on the right in a field `width` wide.
+  func padLeft(_ s : String, _ width : Int) -> String {
+    let n = s.utf8.count
+    return n >= width ? s : String(repeating: " ", count: width - n) + s
   }
 
-  static let defcolors = Array("exfxcxdxbxegedabagacadah")
-
-  /* colors for file types */
-  struct Color {
-    var num : [Int] = [0, 0]
-    var bold = false
+  /// `%-*s`: the string, on the left in a field `width` wide.
+  func padRight(_ s : String, _ width : Int) -> String {
+    let n = s.utf8.count
+    return n >= width ? s : s + String(repeating: " ", count: width - n)
   }
-
 
   func printscol(_ dp : DISPLAY) {
-    if unix2003_compat, let dpl = dp.list?.first {
-      if dpl.level != CMigration.FTS_ROOTLEVEL && (options.f_longform || options.f_size) {
-        let n = howmany(Int(dp.btotal), Int(options.blocksize))
-        print("total \(n)")
+    if unix2003_compat, let first = dp.list.first {
+      if first.level != CMigration.FTS_ROOTLEVEL && (options.f_longform || options.f_size) {
+        out("total \(howmany(Int(dp.btotal), Int(options.blocksize)))\n")
       }
     }
 
-    for p in dp.list! {
-      if (IS_NOPRINT(p)) {
-        continue;
-      }
-      let _ = printaname(p, Int(dp.s_inode), Int(dp.s_block))
-      print("")
+    for p in dp.list {
+      if IS_NOPRINT(p) { continue }
+      _ = printaname(p, Int(dp.s_inode), Int(dp.s_block))
+      out("\n")
     }
   }
 
@@ -98,387 +80,317 @@ extension ls {
    * print name in current style
    */
   @discardableResult func printname(_ name : String) -> Int {
-    if (options.f_octal || options.f_octal_escape) {
-      return prn_octal(name);
-    }
-    else if (options.f_nonprint) {
-      return prn_printable(name);
-    }
-    else {
-      return prn_normal(name);
+    if options.f_octal || options.f_octal_escape {
+      return prn_octal(name)
+    } else if options.f_nonprint {
+      return prn_printable(name)
+    } else {
+      return prn_normal(name)
     }
   }
 
-  func get_abmon(_ mon : Int) -> String {
-    switch (mon) {
-      case 0: return String(cString: nl_langinfo(ABMON_1))
-      case 1: return String(cString: nl_langinfo(ABMON_2))
-      case 2: return String(cString: nl_langinfo(ABMON_3))
-      case 3: return String(cString: nl_langinfo(ABMON_4))
-      case 4: return String(cString: nl_langinfo(ABMON_5))
-      case 5: return String(cString: nl_langinfo(ABMON_6))
-      case 6: return String(cString: nl_langinfo(ABMON_7))
-      case 7: return String(cString: nl_langinfo(ABMON_8))
-      case 8: return String(cString: nl_langinfo(ABMON_9))
-      case 9: return String(cString: nl_langinfo(ABMON_10))
-      case 10: return String(cString: nl_langinfo(ABMON_11))
-      case 11: return String(cString: nl_langinfo(ABMON_12))
-      default: abort() // should never happen
+  // MARK: extended attributes and access control lists
+
+  func printxattr(_ dp : DISPLAY, _ attributes : [(name : String, size : Int)]) {
+    for a in attributes {
+      out("\t")
+      printname(a.name)
+      out("\t")
+      printsize(Int(dp.s_size), a.size)
+      out("\n")
     }
   }
 
-  func mbswidth(_ month : String) -> Int {
-//    wchar_t wc;
-//    size_t width, donelen, clen, w;
-
-    var width = 0
-    var donelen = 0
-    while true {
-      var wc = wchar_t(0)
-      let clen = month.withCString { mm in
-        mbrtowc(&wc, mm + donelen, Int(MB_LEN_MAX), nil)
-      }
-      if clen == 0 { break }
-      if clen == -1 || clen == -2 {
-        return -1
-      }
-      donelen += clen
-      let w = wcwidth(wc)
-      if w == -1 {
-        return -1
-      }
-      width += Int(w)
-    }
-
-    return width
-  }
-
-  func compute_abbreviated_month_size() {
-    var months_width = Array(repeating: size_t(0), count: 12)
-
-    for i in 0 ..< 12 {
-      let width = mbswidth(get_abmon(i))
-      if width == -1 {
-        r.month_max_size = -1
-        return
-      }
-      months_width[i] = width;
-      if (width > r.month_max_size) {
-        r.month_max_size = width;
-      }
-    }
-
-    for i in 0 ..< 12 {
-      r.padding_for_month[i] = r.month_max_size - months_width[i];
-    }
-  }
-
-  struct ACLPermFlags : OptionSet {
-    var rawValue : Int32
-
-    static let DIR = Self(rawValue: 1)
-    static let FILE = Self(rawValue: 2)
-  }
-  /*
-   * print access control list
-   */
-  struct ACLPerm {
-    var perm : acl_perm_t
-    var name : String
-    var flags : ACLPermFlags
-
-    init(_ perm: acl_perm_t, _ name : String, _ flags : ACLPermFlags) {
-      self.perm = perm
-      self.name = name
-      self.flags = flags
-    }
-  }
-
-  static let acl_perms : [ACLPerm] = [
-    .init(ACL_READ_DATA,		"read",		.FILE),
-    .init(ACL_LIST_DIRECTORY,	"list",		.DIR),
-    .init(ACL_WRITE_DATA,	"write",	.FILE),
-    .init(ACL_ADD_FILE,		"add_file",	.DIR),
-    .init(ACL_EXECUTE,		"execute",	.FILE),
-    .init(ACL_SEARCH,		"search",	.DIR),
-    .init(ACL_DELETE,		"delete",	[.FILE, .DIR]),
-    .init(ACL_APPEND_DATA,	"append",	.FILE),
-    .init(ACL_ADD_SUBDIRECTORY,	"add_subdirectory", .DIR),
-    .init(ACL_DELETE_CHILD,	"delete_child",	.DIR),
-    .init(ACL_READ_ATTRIBUTES,	"readattr",	[.FILE, .DIR]),
-    .init(ACL_WRITE_ATTRIBUTES,	"writeattr",	[.FILE, .DIR]),
-    .init(ACL_READ_EXTATTRIBUTES, "readextattr",	[.FILE, .DIR]),
-    .init(ACL_WRITE_EXTATTRIBUTES, "writeextattr", [.FILE, .DIR]),
-    .init(ACL_READ_SECURITY,	"readsecurity",	[.FILE, .DIR]),
-    .init(ACL_WRITE_SECURITY,	"writesecurity", [.FILE, .DIR]),
-    .init(ACL_CHANGE_OWNER,	"chown",	[.FILE, .DIR]),
-  ]
-
-  struct ACLFlag {
-    var flag : acl_flag_t
-    var name : String
-    var flags : ACLPermFlags
-
-    init(_ flag : acl_flag_t, _ name : String, _ flags : ACLPermFlags) {
-      self.flag = flag
-      self.name = name
-      self.flags = flags
-    }
-  }
-
-  static let acl_flags : [ACLFlag] = [
-    .init(ACL_ENTRY_FILE_INHERIT, 	"file_inherit",		.DIR),
-    .init(ACL_ENTRY_DIRECTORY_INHERIT,	"directory_inherit",	.DIR),
-    .init(ACL_ENTRY_LIMIT_INHERIT,	"limit_inherit",	[.FILE, .DIR]),
-    .init(ACL_ENTRY_ONLY_INHERIT,	"only_inherit",		[.DIR]),
-  ]
-
-  func uuid_to_name(_ uu : uuid_t) -> String {
-    let MAXNAMETAG = MAXLOGNAME + 6 /* + strlen("group:") */
-
-    if !options.f_numericonly {
-      let (_, k) = mbr_identifier_translate(.UUID(uu), .NAME)
-      if let k, case let .NAME(type, recname) = k {
-        return "\(type == .USER ? "user" : "group")):\(recname)"
-      }
-    }
-
-    var uux = uu
-    let name : String = withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(MAXNAMETAG)) { p in
-      uuid_unparse_upper(&uux, p.baseAddress!)
-      let h : String = String(cString: p.baseAddress!)
-      return h
-    }
-    return name
-  }
-
-  func printxattr(_ dp : DISPLAY, _ buf : any Sequence<(String, Int)>) {
-    for ns in buf {
-      print("", terminator: "\t")
-      printname(ns.0)
-      print("", terminator: "\t")
-      printsize(Int(dp.s_size), UInt(ns.1))
-      print("")
-    }
-  }
-
-  func printacl(_ acl : acl_t, _ isdir : Bool) {
-    var entry : acl_entry_t? = nil
-    var tag = acl_tag_t(0)
-    var flags = acl_flagset_t(bitPattern: 0)
-    var perms = acl_permset_t(bitPattern: 0)
-
-    /*
-     int		index;
-     uuid_t		*applicable;
-     char		*name = NULL;
-     acl_tag_t	tag;
-     acl_flagset_t	flags;
-     acl_permset_t	perms;
-     char		*type;
-     int		i, first;
-     */
-
-    var index = -1
-    while acl_get_entry(acl, (entry == nil ? ACL_FIRST_ENTRY : ACL_NEXT_ENTRY).rawValue, &entry) == 0 {
-      index += 1
-      if acl_get_tag_type(entry, &tag) != 0 {
-        continue;
-      }
-      if acl_get_flagset_np(UnsafeMutableRawPointer(entry), &flags) != 0 {
-        continue
-      }
-      if acl_get_permset(entry, &perms) != 0 {
-        continue;
-      }
-
-      guard let applicable = acl_get_qualifier(entry) else {
-        continue
-      }
-
-      let name = uuid_to_name(applicable.assumingMemoryBound(to: uuid_t.self).pointee)
-      acl_free(applicable)
-
-      var type : String
-      switch tag {
-        case ACL_EXTENDED_ALLOW:
-          type = "allow"
-        case ACL_EXTENDED_DENY:
-          type = "deny"
-        default:
-          type = "unknown";
-      }
-
-      let ih = acl_get_flag_np(flags, ACL_ENTRY_INHERITED) != 0 ? " inherited" : ""
-      print(" \(index): \(name)\(ih) \(type) ", terminator: "")
-
-      var first = ""
-      for api in Self.acl_perms  {
-        if acl_get_perm_np(perms, api.perm) == 0 {
-          continue
-        }
-        if !api.flags.contains(isdir ? .DIR : .FILE) {
-          continue
-        }
-        print("\(first)\(api.name)", terminator: "")
-        first = ","
-      }
-
-      for afi in Self.acl_flags {
-        if acl_get_flag_np(flags, afi.flag) == 0 {
-          continue
-        }
-        if !afi.flags.contains(isdir ? .DIR : .FILE) {
-          continue
-        }
-        print("\(first)\(afi.name)", terminator: "")
-        first = ","
-      }
-
-      print("")
-    }
-
-  }
+  // MARK: the long format
 
   func printlong(_ dp : DISPLAY) {
-    /*
-     struct stat *sp;
-     FTSENT *p;
-     NAMES *np;
-     char buf[20];
-     */
-
     var color_printed = false
 
-    if ((dp.list == nil || dp.list![0].level != CMigration.FTS_ROOTLEVEL) &&
-        (options.f_longform || options.f_size)) {
-      print("total \(howmany(Int(dp.btotal), Int(options.blocksize)))")
+    if (dp.list.isEmpty || dp.list[0].level != CMigration.FTS_ROOTLEVEL) && (options.f_longform || options.f_size) {
+      out("total \(howmany(Int(dp.btotal), Int(options.blocksize)))\n")
     }
 
-    for p in dp.list! {
-      if IS_NOPRINT(p) {
-        continue
-      }
+    for (index, p) in dp.list.enumerated() {
+      if IS_NOPRINT(p) { continue }
       let sp = p.statp
       if options.f_inode {
-        // let k = String(sp.inode.rawValue).leftPad(toLength: Int(dp.s_inode))
-        print("%*ju ", dp.s_inode, sp.inode)
+        out(padLeft(String(sp.inode.rawValue), Int(dp.s_inode)) + " ")
       }
-      if (options.f_size) {
-        print("%*lld ", dp.s_block, howmany(Int(sp.blocksAllocated), Int(options.blocksize)), terminator: "")
-      }
-
-      let buf = strmode(sp.type, sp.permissions).prefix(10) /* make +/@ about the mode */
-
-      guard let np = p.getPointer(NAMES.self) else {
-        fatalError()
+      if options.f_size {
+        out(padLeft(String(howmany(Int(sp.blocksAllocated), Int(options.blocksize))), Int(dp.s_block)) + " ")
       }
 
-      let str = np.mode_suffix == nil ? "" : String(np.mode_suffix!.rawValue)
-
+      guard let np = dp.names[index] else { continue }
+      let mode = modeBits(sp)
+      let buf = modeString(mode) + String(np.mode_suffix.rawValue)   /* make +/@ about the mode */
+      let links = padLeft(String(sp.linkCount), Int(dp.s_nlink))
       if options.f_group && options.f_owner {	/* means print neither */
-        print("\(buf)\(str) %*ju   ", dp.s_nlink, sp.linkCount, terminator: "")
+        out("\(buf) \(links)   ")
       } else if options.f_group {
-        print("\(buf)\(str) %*ju %-*s  ", dp.s_nlink, sp.linkCount, dp.s_group, np.group!, terminator: "")
+        out("\(buf) \(links) \(padRight(np.group, Int(dp.s_group)))  ")
       } else if options.f_owner {
-        print("\(buf)\(str) %*ju %-*s  ", dp.s_nlink, sp.linkCount, dp.s_user, np.user!, terminator: "")
+        out("\(buf) \(links) \(padRight(np.user, Int(dp.s_user)))  ")
       } else {
-        print("\(buf)\(str) %*ju %-*s  %-*s  ", dp.s_nlink, sp.linkCount, dp.s_user, np.user!, dp.s_group,
-              np.group!, terminator: "")
+        out("\(buf) \(links) \(padRight(np.user, Int(dp.s_user)))  \(padRight(np.group, Int(dp.s_group)))  ")
       }
 
       if options.f_flags {
-        print(np.flags!.rightPad(toLength: Int(dp.s_flags)), terminator: " ")
+        out(padRight(np.flags, Int(dp.s_flags)) + " ")
       }
 
-      if sp.type == .characterSpecial || sp.type == .blockSpecial { //  S_ISCHR(sp->st_mode) || S_ISBLK(sp->st_mode)) {
-        printdev(Int(dp.s_size), Int32(sp.specialDeviceID.rawValue))
+      if sp.type == .characterSpecial || sp.type == .blockSpecial {
+        printdev(Int(dp.s_size), UInt64(sp.specialDeviceID.rawValue))
+      } else {
+        printsize(Int(dp.s_size), Int(sp.size))
       }
-      else {
-        printsize(Int(dp.s_size), UInt(sp.size))
-      }
-      if (options.f_accesstime) {
-        printtime(sp.st_atim.tv_sec)
-      }
-      else if (options.f_birthtime) {
-        printtime(sp.st_birthtim.tv_sec)
-      }
-      else if (options.f_statustime) {
-        printtime(sp.st_ctim.tv_sec)
-      }
-      else {
-        printtime(sp.st_ctim.tv_sec)
+      if options.f_accesstime {
+        printtime(Int(sp.st_atim.tv_sec))
+      } else if options.f_birthtime {
+        printtime(Int(sp.st_birthtim.tv_sec))
+      } else if options.f_statustime {
+        printtime(Int(sp.st_ctim.tv_sec))
+      } else {
+        printtime(Int(sp.st_mtim.tv_sec))
       }
 
-      if (options.f_color) {
-        color_printed = colortype(sp.type, sp.permissions, sp.flags)
+      if options.f_color {
+        color_printed = colortype(mode, sp.flags)
       }
 
       printname(p.name)
 
-      if (options.f_color && color_printed) {
+      if options.f_color && color_printed {
         endcolor(0)
       }
 
-      if (options.f_type) {
-        printtype(sp.type, sp.permissions)
+      if options.f_type {
+        printtype(mode)
       }
       if sp.type == .symbolicLink {
         printlink(p)
       }
-      print("")
+      out("\n")
 
-      if (np.attr_names.count != 0 && options.f_xattr) {
-        printxattr(dp, zip(np.attr_names, np.xattr_sizes))
+      if !np.attributes.isEmpty && options.f_xattr {
+        printxattr(dp, np.attributes)
       }
-      if (np.acl != nil && options.f_acl) {
-        printacl(np.acl!, sp.type == .directory)
+      for line in np.aclLines where options.f_acl {
+        out(line + "\n")
       }
-
     }
   }
 
   func printstream(_ dp : DISPLAY) {
     var chcnt = 0
-    var cns = dp.list?.count ?? 0
-    for p in dp.list ?? [] {
-      cns -= 1
-      if p.number == NO_PRINT {
-        continue
-      }
+    for (index, p) in dp.list.enumerated() {
+      if p.number == NO_PRINT { continue }
+      let hasNext = index + 1 < dp.list.count
       /* XXX strlen does not take octal escapes into account. */
-      let islast = cns == 0 // (p == dp.list!.last)
-      if (p.name.count + chcnt + (islast ? 2 : 0))  >= options.termwidth {
-        print("")
+      if p.name.utf8.count + chcnt + (hasNext ? 2 : 0) >= options.termwidth {
+        out("\n")
         chcnt = 0
       }
       chcnt += printaname(p, Int(dp.s_inode), Int(dp.s_block))
-      if !islast {
-        print(", ", terminator: "")
+      if hasNext {
+        out(", ")
         chcnt += 2
       }
     }
     if chcnt != 0 {
-      print("")
+      out("\n")
     }
   }
-}
 
-// FIXME: copied from df.  Promote to CMigration
-public extension String {
-  func leftPad(toLength: Int, withPad: String = " ") -> String {
-    guard toLength > 0 else { return self }
-    guard !self.isEmpty else { return String(repeating: withPad, count: toLength) }
-    let paddingNeeded = toLength - self.count
-    guard paddingNeeded > 0 else { return self }
-    return String(repeating: withPad, count: paddingNeeded) + self
+  func printcol(_ dp : DISPLAY) {
+    let tabwidth = r.f_notabs ? 1 : 8
+
+    /* Have to do random access in the list -- the ones to print. */
+    let array = dp.list.filter { $0.number != NO_PRINT }
+    let num = array.count
+
+    var colwidth = Int(dp.maxlen)
+    if options.f_inode { colwidth += Int(dp.s_inode) + 1 }
+    if options.f_size { colwidth += Int(dp.s_block) + 1 }
+    if options.f_type { colwidth += 1 }
+
+    colwidth = (colwidth + tabwidth) & ~(tabwidth - 1)
+    if options.termwidth < 2 * colwidth {
+      printscol(dp)
+      return
+    }
+
+    let numcols = options.termwidth / colwidth
+    var numrows = num / numcols
+    if num % numcols != 0 { numrows += 1 }
+
+    if (dp.list.isEmpty || dp.list[0].level != CMigration.FTS_ROOTLEVEL) && (options.f_longform || options.f_size) {
+      out("total \(howmany(Int(dp.btotal), Int(options.blocksize)))\n")
+    }
+
+    var base = 0
+    for row in 0..<numrows {
+      var endcol = colwidth
+      if !options.f_sortacross { base = row }
+      var chcnt = 0
+      for col in 0..<numcols {
+        chcnt += printaname(array[base], Int(dp.s_inode), Int(dp.s_block))
+        if options.f_sortacross { base += 1 } else { base += numrows }
+        if base >= num { break }
+        while true {
+          let cnt = (chcnt + tabwidth) & ~(tabwidth - 1)
+          if cnt > endcol { break }
+          if options.f_sortacross && col + 1 >= numcols { break }
+          out(r.f_notabs ? " " : "\t")
+          chcnt = cnt
+        }
+        endcol += colwidth
+      }
+      out("\n")
+    }
   }
 
-  func rightPad(toLength: Int, withPad: String = " ") -> String {
-    guard toLength > 0 else { return self }
-    guard !self.isEmpty else { return String(repeating: withPad, count: toLength) }
-    let paddingNeeded = toLength - self.count
-    guard paddingNeeded > 0 else { return self }
-    return self + String(repeating: withPad, count: paddingNeeded)
+  /*
+   * print [inode] [size] name
+   * return # of characters printed, no trailing characters.
+   */
+  func printaname(_ p : FTSEntry, _ inodefield : Int, _ sizefield : Int) -> Int {
+    var color_printed = false
+    var chcnt = 0
+    let sp = options.f_inode || options.f_size || options.f_color || options.f_type ? p.statp : nil
+
+    if options.f_inode, let sp {
+      let s = padLeft(String(sp.inode.rawValue), inodefield) + " "
+      out(s)
+      chcnt += s.utf8.count
+    }
+    if options.f_size, let sp {
+      let s = padLeft(String(howmany(Int(sp.blocksAllocated), Int(options.blocksize))), sizefield) + " "
+      out(s)
+      chcnt += s.utf8.count
+    }
+    if options.f_color, let sp {
+      color_printed = colortype(modeBits(sp), sp.flags)
+    }
+    chcnt += printname(p.name)
+    if options.f_color && color_printed {
+      endcolor(0)
+    }
+    if options.f_type, let sp {
+      chcnt += printtype(modeBits(sp))
+    }
+    return chcnt
+  }
+
+  /*
+   * Print device special file major and minor numbers.
+   */
+  func printdev(_ width : Int, _ dev : UInt64) {
+    out(padLeft(dev == 0 ? "0" : "0x" + String(dev, radix: 16), width) + " ")
+  }
+
+  // MARK: times
+
+  /// How wide the abbreviated months are, so that they can be made as wide as the widest.
+  private func monthPadding() -> [Int] {
+    if r.month_max_size == 0 {
+      var widths = [Int]()
+      for i in 0..<12 {
+        let w = displayWidth(abbreviatedMonth(i))
+        if w == -1 { r.month_max_size = -1; return [] }
+        widths.append(w)
+        r.month_max_size = max(r.month_max_size, w)
+      }
+      r.padding_for_month = widths.map { r.month_max_size - $0 }
+    }
+    return r.padding_for_month
+  }
+
+  func ls_strftime(_ fmt : String, _ ftime : Int) -> String {
+    var format = fmt
+    if let range = fmt.range(of: "%b"), let month = localMonth(ftime) {
+      let padding = monthPadding()
+      if r.month_max_size > 0 {
+        format = String(fmt[..<range.lowerBound]) + abbreviatedMonth(month) + String(repeating: " ", count: padding[month]) + String(fmt[range.upperBound...])
+      }
+    }
+    return formatLocalTime(format, ftime)
+  }
+
+  func printtime(_ ftime : Int) {
+    let SIXMONTHS = (365 / 2) * 86400
+    let now = options.my_now
+    let d_first = options.d_first
+    let format : String
+    if let f = options.f_timeformat {  /* user specified format */
+      format = f
+    } else if options.f_sectime {
+      /* mmm dd hh:mm:ss yyyy || dd mmm hh:mm:ss yyyy */
+      format = d_first ? "%e %b %T %Y" : "%b %e %T %Y"
+    } else if ftime + SIXMONTHS > now && ftime < now + (unix2003_compat ? 1 : SIXMONTHS) {
+      /* mmm dd hh:mm || dd mmm hh:mm */
+      format = d_first ? "%e %b %R" : "%b %e %R"
+    } else {
+      /* mmm dd  yyyy || dd mmm  yyyy */
+      format = d_first ? "%e %b  %Y" : "%b %e  %Y"
+    }
+    out(ls_strftime(format, ftime) + " ")
+  }
+
+  @discardableResult func printtype(_ mode : UInt32) -> Int {
+    let type = mode & Mode.fmt
+    if options.f_slash {
+      if type == Mode.dir {
+        out("/")
+        return 1
+      }
+      return 0
+    }
+
+    switch type {
+      case Mode.dir: out("/"); return 1
+      case Mode.fifo: out("|"); return 1
+      case Mode.link: out("@"); return 1
+      case Mode.socket: out("="); return 1
+      case Mode.whiteout: out("%"); return 1
+      default: break
+    }
+    if mode & Mode.anyExecute != 0 {
+      out("*")
+      return 1
+    }
+    return 0
+  }
+
+  func printlink(_ p : FTSEntry) {
+    let name = p.level == CMigration.FTS_ROOTLEVEL ? p.name! : p.parent!.accpath + "/" + p.name
+    let (target, error) = linkTarget(name)
+    guard let target else {
+      _ = flushStandardOutput()
+      printError("\nls: \(name): \(errorText(error))")
+      return
+    }
+    out(" -> ")
+    printname(target)
+  }
+
+  func printsize(_ width : Int, _ bytes : Int) {
+    let buf : String
+    if options.f_humanval {
+      /*
+       * Reserve one space before the size and allocate room for
+       * the trailing '\0'.
+       */
+      buf = humanize_number(HUMANVALSTR_LEN, bytes, "", nil, [.b, .nospace, .decimal]) ?? ""
+    } else if options.f_thousands {    /* with commas */
+      buf = withThousandsSeparators(Int64(bytes))
+    } else {
+      buf = String(bytes)
+    }
+    out(padLeft(buf, width) + " ")
+  }
+
+  /// Says something on standard error.
+  func printError(_ message : String) {
+    _ = try? FileDescriptor.standardError.writeAll(Array((message + "\n").utf8))
   }
 }

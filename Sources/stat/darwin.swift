@@ -23,5 +23,8 @@ func deviceName(_ device : DeviceID, as type : FileType) -> String? {
 func resolvedPath(_ path : String) -> String? {
   var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
   _ = realpath(path, &buffer)
-  return buffer[0] == 0 ? nil : String(cString: buffer)
+  
+  if buffer[0] == 0 { return nil }
+  let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+  return String(decoding: bytes, as: UTF8.self)
 }

@@ -168,7 +168,8 @@ func createNewFile(_ path : String, mode : UInt32) -> OpenResult {
 func makeTemporaryFile(_ template : String) -> (result : OpenResult, path : String) {
   var chars = Array(template.utf8CString)
   let fd = mkstemp(&chars)
-  let path = String(cString: chars)
+  let bytes = chars.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+  let path = String(decoding: bytes, as: UTF8.self)
   return (fd < 0 ? .failed(errno) : .opened(fd), path)
 }
 
@@ -273,7 +274,9 @@ func logEscaped(_ text : String, cStyle : Bool) -> String {
   let VIS_OCTAL = Int32(1)
   let VIS_CSTYLE = Int32(2)
   _ = VIS.strsnvis(&buffer, buffer.count, text, cStyle ? VIS_CSTYLE : VIS_OCTAL, extra)
-  return String(cString: buffer)
+
+  let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+  return String(decoding: bytes, as: UTF8.self)
 }
 
 // MARK: users and groups

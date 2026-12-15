@@ -35,206 +35,139 @@
  * SUCH DAMAGE.
  */
 
+
 import CMigration
-import Darwin
+
+// Printing names, as util.c does: as they are, as `?` for what can't be printed, or in octal.  What counts as
+// printable and how wide it is comes from the C library for the locale (see darwin.swift).
 
 extension ls {
 
-  func prn_normal(_ sx : String) -> Int {
-//    mbstate_t mbs;
-//    wchar_t wc;
-//    int i, n;
-//    size_t clen;
+  /// The escapes that -b uses instead of octal.
+  private static let escapes : [UInt8 : UInt8] = [
+    UInt8(ascii: "\\"): UInt8(ascii: "\\"), UInt8(ascii: "\""): UInt8(ascii: "\""),
+    7: UInt8(ascii: "a"), 8: UInt8(ascii: "b"), 12: UInt8(ascii: "f"), 10: UInt8(ascii: "n"),
+    13: UInt8(ascii: "r"), 9: UInt8(ascii: "t"), 11: UInt8(ascii: "v"),
+  ]
 
-    var mbs = mbstate_t()
+  func prn_normal(_ name : String) -> Int {
+    let s = Array(name.utf8)
+    var reader = CharacterReader()
     var n = 0
-    var wc = wchar_t()
-    var s = sx
-
-    while true {
-      let clen = mbrtowc(&wc, s, Int(MB_LEN_MAX), &mbs)
-      if clen == 0 { break }
-      if (clen == -2) {
-        print(s, terminator: "")
-        n += s.count
-        break;
-      }
-      if clen == -1 {
-        let _ = withUnsafeMutablePointer(to: &mbs) {
-          memset($0, 0, MemoryLayout<mbstate_t>.size)
-        }
-        putchar(Int32(s.removeFirst().unicodeScalars.first!.value))
-        n+=1
-      }
-      print(s.prefix(clen), terminator: "")
-      s.removeFirst(clen)
-      if 0 != iswprint(wc) {
-        n += Int(wcwidth(wc));
+    var i = 0
+    while let c = reader.next(s, i) {
+      switch c {
+        case .incomplete:
+          outBytes(Array(s[i...]))
+          n += s.count - i
+          return n
+        case .invalid:
+          reader.reset()
+          outBytes([s[i]])
+          i += 1
+          n += 1
+        case .character(let len, let printable, let width, _):
+          outBytes(Array(s[i..<(i + len)]))
+          i += len
+          if printable { n += width }
       }
     }
-    return (n);
+    return n
   }
 
-  func prn_printable(_ sx : String) -> Int {
-//    mbstate_t mbs;
-//    wchar_t wc;
-//   int i, n;
-//    size_t clen;
-
-    var mbs = mbstate_t()
+  func prn_printable(_ name : String) -> Int {
+    let s = Array(name.utf8)
+    var reader = CharacterReader()
+    let question = UInt8(ascii: "?")
     var n = 0
-    var wc = wchar_t()
-    var s = sx
-
-    while true {
-      let clen = mbrtowc(&wc, s, Int(MB_LEN_MAX), &mbs)
-      if clen == 0 { break }
-      if clen == -1 {
-        putchar(Int32("?".first!.asciiValue!))
-        s.removeFirst()
-        n += 1
-        let _ = withUnsafeMutableBytes(of: &mbs) {
-          memset($0.baseAddress!, 0, MemoryLayout<mbstate_t>.size)
-        }
-        continue
+    var i = 0
+    while let c = reader.next(s, i) {
+      switch c {
+        case .invalid:
+          outBytes([question])
+          i += 1
+          n += 1
+          reader.reset()
+        case .incomplete:
+          outBytes([question])
+          n += 1
+          return n
+        case .character(let len, let printable, let width, _):
+          if !printable {
+            outBytes([question])
+            i += len
+            n += 1
+            continue
+          }
+          outBytes(Array(s[i..<(i + len)]))
+          i += len
+          n += width
       }
-      if clen == -2 {
-        putchar(Int32("?".first!.asciiValue!))
-        n += 1
-        break;
-      }
-      if 0 == iswprint(wc) {
-        putchar(Int32("?".first!.asciiValue!))
-        s.removeFirst(clen)
-        n += 1
-        continue
-      }
-
-      print(s.prefix(clen), terminator: "")
-      s.removeFirst(clen)
-      n += Int(wcwidth(wc))
     }
-    return (n);
+    return n
   }
 
   /*
    * The fts system makes it difficult to replace fts_name with a different-
    * sized string, so we just calculate the real length here and do the
    * conversion in prn_octal()
-   *
-   * XXX when using f_octal_escape (-b) rather than f_octal (-B), the
-   * length computed by len_octal may be too big. I just can't be buggered
-   * to fix this as an efficient fix would involve a lookup table. Same goes
-   * for the rather inelegant code in prn_octal.
-   *
-   *						DES 1998/04/23
    */
-
-  func len_octal(_ sx : String, _ lenx : Int) -> Int {
-//    mbstate_t mbs;
-//    wchar_t wc;
-//    size_t clen, r;
-
-//    memset(&mbs, 0, sizeof(mbs));
-    var len = lenx
+  func len_octal(_ name : String) -> Int {
+    let s = Array(name.utf8)
+    var reader = CharacterReader()
     var r = 0
-    var wc = wchar_t()
-    var mbs = mbstate_t()
-    var s = sx
-
-    while true {
-      if len == 0 {break }
-      let clen = mbrtowc(&wc, s, len, &mbs)
-      if clen == 0 { break }
-      if clen == -1 {
-        r += 4;
-        s.removeFirst()
-        len-=1
-        let _ = withUnsafeMutablePointer(to: &mbs) {
-          memset($0, 0, MemoryLayout<mbstate_t>.size)
-        }
-        continue;
+    var i = 0
+    while let c = reader.next(s, i) {
+      switch c {
+        case .invalid:
+          r += 4
+          i += 1
+          reader.reset()
+        case .incomplete:
+          r += 4 * (s.count - i)
+          return r
+        case .character(let len, let printable, _, _):
+          r += printable ? 1 : 4 * len
+          i += len
       }
-      if (clen == -2) {
-        r += 4 * len;
-        break;
-      }
-      if 0 != iswprint(wc) {
-        r += 1
-      }
-      else {
-        r += 4 * clen
-      }
-      s.removeFirst(clen)
     }
     return r
   }
 
-  func prn_octal(_ sx : String) -> Int {
-    let esc : [String : String] = ["\\" : "\\", "\"" : "\"", "\u{07}" : "a", "\u{08}" : "b",
-                                   "\u{0c}" : "f", "\n" : "n", "\r" : "r", "\t" : "t",
-                                   "\u{0b}" : "v"
-    ]
-//    const char *p;
-//    mbstate_t mbs;
-//    wchar_t wc;
-//    size_t clen;
-//    unsigned char ch;
-//    int goodchar, i, prtlen;
-
-    var mbs = mbstate_t()
-    var len = 0;
-    var wc = wchar_t()
-    var s = Substring(sx)
-
-    while true {
-      let _ = withUnsafeMutablePointer(to: &mbs) { p in
-        memset(p, 0, MemoryLayout<mbstate_t>.size)
+  func prn_octal(_ name : String) -> Int {
+    let s = Array(name.utf8)
+    var reader = CharacterReader()
+    var len = 0
+    var i = 0
+    while let c = reader.next(s, i) {
+      var advance : Int
+      var good = false
+      var clen = 0
+      var printable = false
+      var width = 0
+      var wc : Int32 = 0
+      switch c {
+        case .invalid: advance = 1
+        case .incomplete: advance = s.count - i
+        case .character(let l, let p, let w, let v):
+          good = true; clen = l; printable = p; width = w; wc = v; advance = l
       }
-      let clen = Darwin.mbrtowc(&wc, String(s), Int(MB_LEN_MAX), &mbs)
-      if clen == 0 { break }
-      let goodchar = clen != -1 && clen != -2;
-      if goodchar && 0 != iswprint(wc) && wc != "\"".first!.asciiValue! && wc != "\\".first!.asciiValue!  {
-        for i in 0 ..< clen {
-          Darwin.putchar( Int32(Array(s)[i].unicodeScalars.first!.value ) )
-        }
-        len += Int(wcwidth(wc))
-      } else if goodchar,
-                options.f_octal_escape,
-                let wcc = UnicodeScalar(UInt32(wc)),
-                let p = esc[ String(Character(wcc )) ] {
-        print("\\\(p)", terminator: "")
+      if good && printable && wc != 34 && wc != 92 {
+        outBytes(Array(s[i..<(i + clen)]))
+        len += width
+      } else if good && options.f_octal_escape && wc >= 0 && wc <= 255, let e = Self.escapes[UInt8(wc)] {
+        outBytes([UInt8(ascii: "\\"), e])
         len += 2
       } else {
-        var prtlen : Int
-        if goodchar {
-          prtlen = clen;
-        }
-        else if clen == -1 {
-          prtlen = 1
-        }
-        else {
-          prtlen = s.count
-        }
-        for i in 0 ..< prtlen {
-          let ch = (Array(s))[i].unicodeScalars.first!.value
-          putchar(Int32("\\".first!.asciiValue!))
-          putchar(Int32(0x30 + (ch >> 6)))
-          putchar(Int32(0x30 + ((ch >> 3) & 7)))
-          putchar(Int32(0x30 + (ch & 7)))
-          len += 4;
+        for ch in s[i..<(i + advance)] {
+          outBytes([UInt8(ascii: "\\"), UInt8(ascii: "0") + (ch >> 6), UInt8(ascii: "0") + ((ch >> 3) & 7), UInt8(ascii: "0") + (ch & 7)])
+          len += 4
         }
       }
-      if clen == -2 {
-        break;
-      }
-      if clen == -1 {
-        s.removeFirst()
-      } else {
-        s.removeFirst(clen)
-      }
+      if case .incomplete = c { break }
+      if case .invalid = c { reader.reset() }
+      i += advance
     }
     return len
   }
-
 }

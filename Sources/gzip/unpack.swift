@@ -201,7 +201,7 @@ class unpack_descriptor_t {
     for i in 0...treelevels {
       guard let thisbyte = fgetc() else {
         gzip.maybe_err("File appears to be truncated")
-        return nil
+//        return nil
       }
       symbolsin[i] = UInt(thisbyte)
       symbol_size += symbolsin[i];
@@ -231,7 +231,7 @@ class unpack_descriptor_t {
       for _ in 0 ..< symbolsin[i] {
         guard let thisbyte = fgetc() else {
           gzip.maybe_errx("Symbol table truncated")
-          return nil
+//          return nil
         }
         symbol[symbol_eob] = thisbyte
         symbol_eob += 1
@@ -330,11 +330,11 @@ class unpack_descriptor_t {
     // FIXME: does dup'ing do anything
     guard let inx = try? iny.duplicate() else {
       gzip.maybe_err("dup")
-      return nil
+//      return nil
     }
     guard let out = try? outy.duplicate() else {
       gzip.maybe_err("dup")
-      return nil
+//      return nil
     }
 
 // FIXME: the file descriptor instance variables should be set before calling parse_header

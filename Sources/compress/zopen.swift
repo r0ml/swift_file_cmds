@@ -294,7 +294,7 @@ class ZStream {
 
 
     middle:
-    for j in 0..<count {
+    for _ in 0..<count {
       let c = Int(wbp[bp])
       bp += 1
       in_count += 1
@@ -697,7 +697,7 @@ class ZStream {
 
     /// Table clear for block compress.
   func cl_block() -> Bool {
-    var checkpoint = in_count + CHECK_GAP
+    // var checkpoint = in_count + CHECK_GAP
     var rat : UInt = 0
 
     if (in_count > 0x007fffff) {	/* Shift will overflow. */

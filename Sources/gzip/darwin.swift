@@ -113,7 +113,10 @@ func listDate(_ seconds : Int) -> String {
   var t = time_t(seconds)
   var buf = [CChar](repeating: 0, count: 32)
   guard ctime_r(&t, &buf) != nil else { return "" }
-  let s = String(cString: buf)
+  
+  let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+  let s = String(decoding: bytes, as: UTF8.self)
+
   return String(s.dropFirst(4).prefix(12))
 }
 

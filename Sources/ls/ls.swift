@@ -35,23 +35,8 @@
  * SUCH DAMAGE.
  */
 
+
 import CMigration
-import Darwin
-import Darwin.C
-
-// FIXME: building for iOS unable to resolve module dependecy Curses
-//   all I needed was tputs -- so I re-implemented that
-// import Curses
-
-
-// FIXME: cheating for now to get to a working compile
-nonisolated(unsafe) var explicitansi = false  /* Explicit ANSI sequences, no termcap(5) */
-nonisolated(unsafe) var ansi_coloff : String? = nil    /* ANSI sequence to reset colours */
-nonisolated(unsafe) var attrs_off = ""    /* ANSI sequence to turn off attributes */
-
-
-// Things that need to be at global level because of signals
-
 
 enum WhenColor : Int {
   case NEVER = 0
@@ -59,76 +44,36 @@ enum WhenColor : Int {
   case ALWAYS
 }
 
-@main struct ls : ShellCommand {
-
-  // for print2
-
-/*
-/*
- * Upward approximation of the maximum number of characters needed to
- * represent a value of integral type t as a string, excluding the
- * NUL terminator, with provision for a sign.
- */
-#define	STRBUF_SIZEOF(t)	(1 + CHAR_BIT * sizeof(t) / 3 + 1)
-
-*/
-
-/*
- * MAKENINES(n) turns n into (10**n)-1.  This is useful for converting a width
- * into a number that wide in decimal.
- * XXX: Overflows are not considered.
- */
-  func MAKENINES(_ n : UInt) -> UInt {
-    /* Use a loop as all values of n are small. */
-    let a = (0 ..< n).reduce(1) { acc, _ in acc * 10 }
-    return UInt(a-1)
-  }
-
-    /*
-#define	COLOR_OPT	(CHAR_MAX + 1)
-*/
-
 let longOptions : [LongOption] = [
   .init("color",  .optional_argument),
-  ]
+]
 
-/*
-static void (*printfcn)(const DISPLAY *);
-static int (*sortfcn)(const FTSENT *, const FTSENT *);
+@main struct ls : ShellCommand {
 
-long blocksize;			/* block size units */
-int termwidth = 80;		/* default terminal width */
-
-
-
-static int rval;
-*/
-
-func do_color_from_env() -> Bool {
-	var doit = false;
-  if let p = Environment["CLICOLOR"] {
-    doit = true
-  } else {
-    /*
-     * COLORTERM is the more standard name for this variable.  We'll
-     * honor it as long as it's both set and not empty.
-     */
-    if let p = Environment["COLORTERM"], !p.isEmpty {
+  func do_color_from_env() -> Bool {
+    var doit = false
+    if Environment["CLICOLOR"] != nil {
       doit = true
+    } else {
+      /*
+       * COLORTERM is the more standard name for this variable.  We'll
+       * honor it as long as it's both set and not empty.
+       */
+      if let p = Environment["COLORTERM"], !p.isEmpty {
+        doit = true
+      }
     }
+    return doit && (standardOutputIsTerminal() || Environment["CLICOLOR_FORCE"] != nil)
   }
-  return (doit && (0 != isatty(STDOUT_FILENO) || Environment["CLICOLOR_FORCE"] != nil))
-}
 
-func do_color() -> Bool {
-  if options.colorflag == .NEVER {
-    return false
+  func do_color(_ options : CommandOptions) -> Bool {
+    if options.colorflag == .NEVER {
+      return false
+    } else if options.colorflag == .ALWAYS {
+      return true
+    }
+    return do_color_from_env()
   }
-  else if options.colorflag == .ALWAYS {
-    return true
-  }
-	return do_color_from_env()
-}
 
   func do_color_always(_ term : String) -> Bool {
     return term == "always" || term == "yes" || term == "force"
@@ -148,43 +93,18 @@ func do_color() -> Bool {
 
   let unix2003_compat = true
 
-  /*
-   static char dot[] = ".", *dotav[] = {dot, NULL};
-   struct winsize win;
-   int ch, fts_options, notused;
-   char *p;
-   const char *errstr = NULL;
-   #ifdef COLORLS
-   char termcapbuf[1024];	/* termcap definition buffer */
-   char tcapbuf[512];	/* capability buffer */
-   char *bp = tcapbuf, *term;
-   #endif
-
-   if (argc < 1) {
-   usage();
-   }
-   (void)setlocale(LC_ALL, "");
-   */
-
-  let unix2003 = true // COMPAT_MODE("bin/ls", "Unix2003");
-
   class Runtime {
     var rval = 0
+    var output = false    /* If anything output. */
     var f_notabs = false    /* don't use tab-separated multi-col output */
-    var lastentries = -1
-    var array : [FTSEntry] = []
 
-    var enter_bold = ""    /* ANSI sequence to set color to bold mode */
-    var ansi_bgcol : String? = nil    /* ANSI sequence to set background colour */
-    var ansi_fgcol : String? = nil    /* ANSI sequence to set foreground colour */
+    var enter_bold = ""    /* sequence to set color to bold mode */
+    var terminalColors : TerminalColors? = nil
 
     var padding_for_month = Array(repeating: 0, count: 12)
-    var month_max_size = 0;
+    var month_max_size = 0
 
-    // FIXME: NUMCOLORS relies on an enum hack -- not happy about that.
     var colors = Array(repeating: Color(), count: Colors.NUMCOLORS.rawValue)
-    var output = false
-
   }
 
   let r = Runtime()
@@ -237,87 +157,43 @@ func do_color() -> Bool {
 
     var blocksize : UInt = 0
     var termwidth = 80
-    var d_first = nl_langinfo(D_MD_ORDER).pointee == "d".first!.asciiValue!
-    var my_now = Darwin.time(nil)
+    var d_first = dayComesFirst()
+    var my_now = currentTime()
 
     var fts_options = FTSFlags()
 
     var sortfcn : Comparer.Sorter = .name
-    var printfcn : ((DISPLAY) -> ())?
+    var printfcn : PrintFormat = .columns
     var args : [String] = []
-
-
   }
 
-  
   var options : CommandOptions!
-
-
-  struct DISPLAY {
-    var list : [FTSEntry]?
-    var btotal : UInt = 0
-//    var entries : UInt = 0
-    var maxlen : UInt = 0
-    var s_block : UInt = 0
-    var s_flags : UInt = 0
-    var s_label : UInt = 0
-    var s_group : UInt = 0
-    var s_inode : UInt = 0
-    var s_nlink : UInt = 0
-    var s_size : UInt = 0
-    var s_user : UInt = 0
-  }
-
-  enum ModeSuffix : Character {
-    case at = "@"
-    case plus = "+"
-    case percent = "%"
-    case space = " "
-  }
-
-  // Has to be a class, not a struct, to be able to store the pointer in FTSEntry
-  class NAMES {
-    var user : String?
-    var group : String?
-    var flags : String?
-
-    var attr_names : [String] = []  /* f_xattr */
-    var xattr_sizes : [Int] = []
-
-    var acl : acl_t?     /* f_acl */
-    //    var int  xattr_count;
-    var mode_suffix : ModeSuffix?  /* @ | + | % | <space> */
-    
-    //    char data[1];
-  }
-
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
 
     var options = CommandOptions()
 
-    var win = winsize()
-
      /* Terminal defaults to -Cq, non-terminal defaults to -1. */
-    if 0 != isatty(STDOUT_FILENO) {
-       options.termwidth = 80;
+    /* a width that is not a number (or is negative) is 80 */
+    func width(_ p : String) -> Int { Int(p).flatMap { $0 >= 0 ? $0 : nil } ?? 80 }
+    if standardOutputIsTerminal() {
+      options.termwidth = 80
       if let p = Environment["COLUMNS"], !p.isEmpty {
-        options.termwidth = Int(p) ?? 80
-     }
-     else if ioctl(STDOUT_FILENO, TIOCGWINSZ, &win) != -1 && win.ws_col > 0 {
-       options.termwidth = Int(win.ws_col)
-     }
+        options.termwidth = width(p)
+      } else if let columns = terminalColumns() {
+        options.termwidth = columns
+      }
       options.f_nonprint = true
     } else {
       options.f_singlecol = true
       /* retrieve environment variable, in case of explicit -C */
       if let p = Environment["COLUMNS"] {
-        options.termwidth = Int(p) ?? 80
+        options.termwidth = width(p)
       }
     }
 
     options.fts_options = .PHYSICAL
-    if let k = Environment["LS_SAMESORT"] {
+    if Environment["LS_SAMESORT"] != nil {
       options.f_samesort = true
     }
 
@@ -399,7 +275,7 @@ func do_color() -> Bool {
            * COLORFLAG_AUTO, because -G should not force color if
            * stdout isn't a tty.
            */
-          setenv("CLICOLOR", "", 1);
+          setEnvironment("CLICOLOR", "")
           options.colorflag = .AUTO
         case "H":
           if unix2003_compat {
@@ -504,7 +380,7 @@ func do_color() -> Bool {
         case "%":
           options.f_dataless = true
         case "color":
-          if do_color_always(v) {
+          if v.isEmpty || do_color_always(v) {   /* no value means always */
             options.colorflag = .ALWAYS
           }
           else if do_color_auto(v) {
@@ -525,7 +401,7 @@ func do_color() -> Bool {
     options.args = go.remaining
 
     /* Root is -A automatically unless -I. */
-    if (!options.f_listdot && getuid() == 0 && !options.f_noautodot) {
+    if !options.f_listdot && isSuperuser() && !options.f_noautodot {
       options.f_listdot = true
     }
 
@@ -533,44 +409,38 @@ func do_color() -> Bool {
      * Enabling of colours is conditional on the environment in conjunction
      * with the --color and -G arguments, if supplied.
      */
-    if (do_color()) {
-      var termcapbuf = Array(repeating: CChar(0), count: 1024)  /* termcap definition buffer */
-      var tcapbuf : [CChar] = Array(repeating: CChar(0), count: 512)  /* capability buffer */
-      var bp: UnsafeMutablePointer<Int8>?
-
-      if let term = Environment["TERM"], tgetent(&termcapbuf, term) == 1 {
-        r.ansi_fgcol = tgetstr("AF")
-        r.ansi_bgcol = tgetstr("AB")
-        attrs_off = tgetstr("me") ?? ""
-        r.enter_bold = tgetstr("md") ?? ""
-
-        /* To switch colours off use 'op' if
-         * available, otherwise use 'oc', or
-         * don't do colours at all. */
-        ansi_coloff = tgetstr("op") ?? tgetstr("oc")
-        if (r.ansi_fgcol != nil && r.ansi_bgcol != nil && ansi_coloff != nil) {
+    if do_color(options) {
+      let kind = Environment["TERM"].map { TerminalColors.kind(of: $0) } ?? .unknown
+      switch kind {
+        case .colors(let tc):
+          r.terminalColors = tc
+          r.enter_bold = tc.bold
+          attributesOffSequence = tc.attributesOff
+          colorsOffSequence = tc.colorsOff
           options.f_color = true
-        }
-      } else if (options.colorflag == .ALWAYS) {
-        /*
-         * If we're *always* doing color but we don't have
-         * a functional TERM supplied, we'll fallback to
-         * outputting raw ANSI sequences.
-         */
-        options.f_color = true
-        explicitansi = true
+        case .monochrome:
+          break
+        case .unknown:
+          if options.colorflag == .ALWAYS {
+            /*
+             * If we're *always* doing color but we don't have
+             * a functional TERM supplied, we'll fallback to
+             * outputting raw ANSI sequences.
+             */
+            options.f_color = true
+            colorsAreExplicitANSI = true
+          }
       }
     }
 
-    if (options.f_color) {
+    if options.f_color {
       /*
        * We can't put tabs and color sequences together:
        * column number will be incremented incorrectly
        * for "stty oxtabs" mode.
        */
       r.f_notabs = true
-      signal(SIGINT, colorquit);
-      signal(SIGQUIT, colorquit);
+      installColorSignalHandlers()
       parsecolors(Environment["LSCOLORS"])
     }
 
@@ -579,12 +449,8 @@ func do_color() -> Bool {
      * information, unless in color mode in which case we do
      * need this to determine which colors to display.
      */
-    if (!options.f_inode && !options.f_longform && !options.f_size && !options.f_timesort &&
-        !options.f_sizesort && !options.f_type
-        && !options.f_dataless
-        && !options.f_color
-
-    ) {
+    if !options.f_inode && !options.f_longform && !options.f_size && !options.f_timesort &&
+        !options.f_sizesort && !options.f_type && !options.f_dataless && !options.f_color {
       options.fts_options.insert(.NOSTAT)
     }
 
@@ -593,238 +459,91 @@ func do_color() -> Bool {
      * the command line, unless in color mode in which case we need to
      * distinguish file type for a symbolic link itself and its target.
      */
-    if (!options.f_nofollow && !options.f_longform && !options.f_listdir && (!options.f_type || options.f_slash)
-        && !options.f_inode
-        && !options.f_color
-    ) {
+    if !options.f_nofollow && !options.f_longform && !options.f_listdir && (!options.f_type || options.f_slash)
+        && !options.f_inode && !options.f_color {
       options.fts_options.insert(.COMFOLLOW)
     }
 
     /*
      * If -W, show whiteout entries
      */
-
-    if (options.f_whiteout) {
+    if options.f_whiteout {
       options.fts_options.insert(.WHITEOUT)
     }
 
-
     /* If -i, -l or -s, figure out block size. */
-    if (options.f_inode || options.f_longform || options.f_size) {
-      if (options.f_kblocks) {
+    if options.f_inode || options.f_longform || options.f_size {
+      if options.f_kblocks {
         options.blocksize = 2
-      }
-      else {
-        var blocksize : Int = 0
-        var notused : Int32 = 0
-        getbsize(&notused, &blocksize);
-        blocksize /= 512
-        options.blocksize = UInt(blocksize)
+      } else {
+        options.blocksize = getbsize(Environment["BLOCKSIZE"]).blocksize / 512
       }
     }
+
     /* Select a sort function. */
-    if (options.f_reversesort) {
-      if (!options.f_timesort && !options.f_sizesort) {
+    if options.f_reversesort {
+      if !options.f_timesort && !options.f_sizesort {
         options.sortfcn = .revname
-      }
-      else if (options.f_sizesort) {
+      } else if options.f_sizesort {
         options.sortfcn = .revsize
-      }
-      else if (options.f_accesstime) {
+      } else if options.f_accesstime {
         options.sortfcn = .revacc
-      }
-      else if (options.f_birthtime) {
+      } else if options.f_birthtime {
         options.sortfcn = .revbirth
-      }
-      else if (options.f_statustime) {
+      } else if options.f_statustime {
         options.sortfcn = .revstat
-      }
-      else {    /* Use modification time. */
+      } else {    /* Use modification time. */
         options.sortfcn = .revmod
       }
     } else {
-      if (!options.f_timesort && !options.f_sizesort) {
+      if !options.f_timesort && !options.f_sizesort {
         options.sortfcn = .name
-      }
-      else if (options.f_sizesort) {
+      } else if options.f_sizesort {
         options.sortfcn = .size
-      }
-      else if (options.f_accesstime) {
+      } else if options.f_accesstime {
         options.sortfcn = .acc
-      }
-      else if (options.f_birthtime) {
+      } else if options.f_birthtime {
         options.sortfcn = .birth
-      }
-      else if (options.f_statustime) {
+      } else if options.f_statustime {
         options.sortfcn = .stat
-      }
-      else {    /* Use modification time. */
+      } else {    /* Use modification time. */
         options.sortfcn = .mod
       }
     }
 
     /* Select a print function. */
-    if (options.f_singlecol) {
-      options.printfcn = printscol;
-    }
-    else if (options.f_longform) {
-      options.printfcn = printlong;
-    }
-    else if (options.f_stream) {
-      options.printfcn = printstream;
-    }
-    else {
-      options.printfcn = printcol;
+    if options.f_singlecol {
+      options.printfcn = .single
+    } else if options.f_longform {
+      options.printfcn = .long
+    } else if options.f_stream {
+      options.printfcn = .stream
+    } else {
+      options.printfcn = .columns
     }
 
     return options
   }
 
   func runCommand() throws(CmdErr) {
-
-#if !os(watchOS) && !TARGET_OS_BRIDGE
-    if (options.f_dataless) {
+    if options.f_dataless {
       // don't materialize dataless directories from the cloud
       // (particularly useful when listing recursively)
-      var state : Int32 = 1
-      if (sysctlbyname("vfs.nspace.prevent_materialization", nil, nil, &state, MemoryLayout.size(ofValue: state)) < 0) {
-        err(1, "prevent materialization sysctl failed");
+      if !preventMaterialization() {
+        err(1, "prevent materialization sysctl failed")
       }
     }
-#endif
 
-    if !options.args.isEmpty {
-      traverse(options.args, options.fts_options);
-    }
-    else {
-      traverse(["."], options.fts_options);
+    traverse(options.args.isEmpty ? ["."] : options.args, options.fts_options)
+
+    if r.rval == 0 && !flushStandardOutput() {
+      err(1, "stdout")
     }
 
-    // FIXME: how to detect error
-    if r.rval == 0 && (ferror(stdout) != 0 || fflush(stdout) != 0) {
-      err(1, "stdout");
-    }
-
-    exit(Int32(r.rval))
+    exit(r.rval)
   }
 
   var usage = """
-usage: ls [-@ABCFGHILOPRSTUWXabcdefghiklmnopqrstuvwxy1%%,] [--color=when] [-D format] [file ...]
+usage: ls [-@ABCFGHILOPRSTUWXabcdefghiklmnopqrstuvwxy1%,] [--color=when] [-D format] [file ...]
 """
-}
-
-// =====================================================================
-// FIXME: this is very much not allowed
-
-@_silgen_name("tgetnum")
-func tgetnum(_ id: UnsafePointer<CChar>?) -> Int32
-
-@_silgen_name("tgetflag")
-func tgetflag(_ id: UnsafePointer<CChar>?) -> Int32
-
-// =====================================================================
-// these thins are outside the class because they are invoked by signals
-
-func colorquit(_ sig : Int32) {
-  endcolor(sig)
-  signal(sig, SIG_DFL)
-  kill(getpid(), sig)
-}
-
-func endcolor(_ sig : Int32) {
-  if explicitansi {
-    endcolor_ansi();
-  }
-  else {
-    endcolor_termcap(sig);
-  }
- }
-
-func endcolor_ansi() {
-  print("\u{1b}[m", terminator: "")
-}
-
-func putch(_ c : Int32) -> Int32 {
- putchar(Int32(c))
- return 0
- }
-
-func writech(_ c : Int32) -> Int32 {
-  try? FileDescriptor.standardOutput.write([UInt8(c)])
-  return 0;
- }
-
-func endcolor_termcap(_ sig : Int32) {
-  if sig != 0 {
-    tputs(ansi_coloff ?? "", 1, writech )
-    tputs(attrs_off, 1, writech )
-  } else {
-    tputs(ansi_coloff ?? "", 1, putch)
-    tputs(attrs_off, 1, putch)
-
-  }
-}
-
-
-
-private let capabilities: [String: String] = [
-
-    // cursor
-    "cm": "\u{001B}[%i%d;%dH",
-    "ho": "\u{001B}[H",
-
-    // clear
-    "cl": "\u{001B}[H\u{001B}[J",
-    "cd": "\u{001B}[J",
-    "ce": "\u{001B}[K",
-
-    // insert/delete
-    "al": "\u{001B}[L",
-    "dl": "\u{001B}[M",
-    "dc": "\u{001B}[P",
-    "ic": "\u{001B}[@",
-
-    // cursor movement
-    "up": "\u{001B}[A",
-    "do": "\u{001B}[B",
-    "nd": "\u{001B}[C",
-    "bc": "\u{0008}",
-
-    // attributes
-    "md": "\u{001B}[1m",   // bold
-    "us": "\u{001B}[4m",   // underline
-    "mr": "\u{001B}[7m",   // reverse
-    "me": "\u{001B}[0m",
-
-    // visibility
-    "vi": "\u{001B}[?25l",
-    "ve": "\u{001B}[?25h",
-
-    // colors
-    "AF": "\u{001B}[38;5;%dm",
-    "AB": "\u{001B}[48;5;%dm",
-
-    // alternate screen
-    "ti": "\u{001B}[?1049h",
-    "te": "\u{001B}[?1049l"
-]
-
-public func tgetstr(_ id: String) -> String? {
-    capabilities[id]
-}
-
-public func tgetent(_ bp: UnsafeMutablePointer<CChar>?, _ name: String?) -> Int {
-    switch name {
-    case nil,
-         "ansi",
-         "vt100",
-         "xterm",
-         "xterm-256color",
-         "screen",
-         "screen-256color":
-        return 1
-
-    default:
-        return 0
-    }
 }

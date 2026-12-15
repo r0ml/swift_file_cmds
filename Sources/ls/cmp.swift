@@ -36,7 +36,6 @@
  */
 
 import CMigration
-import Darwin
 
 struct Comparer : Sendable {
   var of_samesort : Bool
@@ -80,127 +79,47 @@ struct Comparer : Sendable {
     }
   }
 
-  func namecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return ComparisonResult(rawValue: strcoll(a.name, b.name))!
+  // The comparisons follow cmp.c: they answer as `strcoll` does (negative when `a` comes first), and the
+  // time and size ones put the newest or largest first.
+
+  private func result(_ n : Int) -> ComparisonResult {
+    n < 0 ? .orderedAscending : (n > 0 ? .orderedDescending : .orderedSame)
   }
 
-  func revnamecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return ComparisonResult(rawValue: strcoll(b.name, a.name))!
+  private func coll(_ a : String, _ b : String) -> Int { collate(a, b) }
+
+  /// Later (bigger) times sort first; a tie is settled by the name.
+  private func bytime(_ a : (sec : Int, nsec : Int), _ b : (sec : Int, nsec : Int), _ x : FTSEntry, _ y : FTSEntry) -> Int {
+    if b.sec > a.sec { return 1 }
+    if b.sec < a.sec { return -1 }
+    if b.nsec > a.nsec { return 1 }
+    if b.nsec < a.nsec { return -1 }
+    return of_samesort ? coll(y.name, x.name) : coll(x.name, y.name)
   }
 
-  func modcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    if b.statp.st_mtim.tv_sec > a.statp.st_mtim.tv_sec {
-      return .orderedAscending
-    }
-    if b.statp.st_mtim.tv_sec < a.statp.st_mtim.tv_sec  {
-      return .orderedDescending
-    }
-    if b.statp.st_mtim.tv_nsec > a.statp.st_mtim.tv_nsec {
-      return .orderedAscending
-    }
-    if b.statp.st_mtim.tv_nsec < a.statp.st_mtim.tv_nsec {
-      return .orderedDescending
-    }
-    if of_samesort {
-      return ComparisonResult(rawValue: strcoll(b.name, a.name))!
-    }
-    else {
-      return ComparisonResult(rawValue: strcoll(a.name, b.name))!
-    }
+  private func nameOrder(_ a : FTSEntry, _ b : FTSEntry) -> Int { coll(a.name, b.name) }
+  private func modOrder(_ a : FTSEntry, _ b : FTSEntry) -> Int { bytime((Int(a.statp.st_mtim.tv_sec), Int(a.statp.st_mtim.tv_nsec)), (Int(b.statp.st_mtim.tv_sec), Int(b.statp.st_mtim.tv_nsec)), a, b) }
+  private func accOrder(_ a : FTSEntry, _ b : FTSEntry) -> Int { bytime((Int(a.statp.st_atim.tv_sec), Int(a.statp.st_atim.tv_nsec)), (Int(b.statp.st_atim.tv_sec), Int(b.statp.st_atim.tv_nsec)), a, b) }
+  private func birthOrder(_ a : FTSEntry, _ b : FTSEntry) -> Int { bytime((Int(a.statp.st_birthtim.tv_sec), Int(a.statp.st_birthtim.tv_nsec)), (Int(b.statp.st_birthtim.tv_sec), Int(b.statp.st_birthtim.tv_nsec)), a, b) }
+  private func statOrder(_ a : FTSEntry, _ b : FTSEntry) -> Int { bytime((Int(a.statp.st_ctim.tv_sec), Int(a.statp.st_ctim.tv_nsec)), (Int(b.statp.st_ctim.tv_sec), Int(b.statp.st_ctim.tv_nsec)), a, b) }
+  private func sizeOrder(_ a : FTSEntry, _ b : FTSEntry) -> Int {
+    if b.statp.size > a.statp.size { return 1 }
+    if b.statp.size < a.statp.size { return -1 }
+    return coll(a.name, b.name)
   }
 
-  func revmodcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return (modcmp(b, a));
-  }
-
-  func acccmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    if b.statp.st_atim.tv_sec > a.statp.st_atim.tv_sec {
-      return .orderedAscending
-    }
-    if b.statp.st_atim.tv_sec < a.statp.st_atim.tv_sec {
-      return .orderedDescending
-    }
-    if b.statp.st_atim.tv_nsec > a.statp.st_atim.tv_nsec {
-      return .orderedAscending
-    }
-    if b.statp.st_atim.tv_nsec < a.statp.st_atim.tv_nsec {
-      return .orderedDescending
-    }
-    if of_samesort {
-      return ComparisonResult(rawValue: strcoll(b.name, a.name))!
-    }
-    else {
-      return ComparisonResult(rawValue: strcoll(a.name, b.name))!
-    }
-  }
-
-  func revacccmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return (acccmp(b, a));
-  }
-
-  func birthcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    if b.statp.st_birthtim.tv_sec > a.statp.st_birthtim.tv_sec {
-      return .orderedAscending
-    }
-    if b.statp.st_birthtim.tv_sec < a.statp.st_birthtim.tv_sec {
-      return .orderedDescending
-    }
-    if b.statp.st_birthtim.tv_nsec > a.statp.st_birthtim.tv_nsec {
-      return .orderedAscending
-    }
-    if b.statp.st_birthtim.tv_nsec < a.statp.st_birthtim.tv_nsec {
-      return .orderedAscending
-    }
-    if of_samesort {
-      return ComparisonResult(rawValue: strcoll(b.name, a.name))!
-    }
-    else {
-      return ComparisonResult(rawValue: strcoll(a.name, b.name))!
-    }
-  }
-
-  func revbirthcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return (birthcmp(b, a));
-  }
-
-  func statcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    if b.statp.st_ctim.tv_sec > a.statp.st_ctim.tv_sec {
-      return .orderedAscending
-    }
-    if b.statp.st_ctim.tv_sec < a.statp.st_ctim.tv_sec {
-      return .orderedDescending
-    }
-    if b.statp.st_ctim.tv_nsec > a.statp.st_ctim.tv_nsec {
-      return .orderedAscending
-    }
-    if b.statp.st_ctim.tv_nsec < a.statp.st_ctim.tv_nsec {
-      return .orderedDescending
-    }
-    if of_samesort {
-      return ComparisonResult(rawValue: strcoll(b.name, a.name))!
-    }
-    else {
-      return ComparisonResult(rawValue: strcoll(a.name, b.name))!
-    }
-  }
-
-  func revstatcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return (statcmp(b, a));
-  }
-
-  func sizecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    if b.statp.size > a.statp.size {
-      return .orderedAscending
-    }
-    if b.statp.size < a.statp.size {
-      return .orderedDescending
-    }
-    return ComparisonResult(rawValue: strcoll(a.name, b.name))!
-  }
-
-  func revsizecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult {
-    return (sizecmp(b, a))
-  }
+  func namecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(nameOrder(a, b)) }
+  func revnamecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(nameOrder(b, a)) }
+  func modcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(modOrder(a, b)) }
+  func revmodcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(modOrder(b, a)) }
+  func acccmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(accOrder(a, b)) }
+  func revacccmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(accOrder(b, a)) }
+  func birthcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(birthOrder(a, b)) }
+  func revbirthcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(birthOrder(b, a)) }
+  func statcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(statOrder(a, b)) }
+  func revstatcmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(statOrder(b, a)) }
+  func sizecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(sizeOrder(a, b)) }
+  func revsizecmp(_ a : FTSEntry, _ b : FTSEntry) -> ComparisonResult { result(sizeOrder(b, a)) }
 
   /*
    * Ordering for mastercmp:

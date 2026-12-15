@@ -265,7 +265,7 @@ let _PATH_RM = "/bin/rm"
       }
       return false
     } catch {
-      renameError = (error as? Errno)?.rawValue ?? EIO
+      renameError = error.code
     }
 
     if renameError == EXDEV {

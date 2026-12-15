@@ -188,9 +188,9 @@ import Synchronization
       
       do {
         try FilePath(p.accpath).setFlags(newflags, followTargetSymlink: followLink)
-        if options.vflag > 0 || siginfo.withLock { $0 } {
+        if options.vflag > 0 || (siginfo.withLock { $0 }) {
           print(p.path, terminator: "")
-          if options.vflag > 1 || siginfo.withLock { $0 } {
+          if options.vflag > 1 || (siginfo.withLock { $0 }) {
             print(": 0\(String(oflags.rawValue, radix: 8)) -> 0\(String(newflags.rawValue, radix: 8))", terminator: "")
           }
           print("")

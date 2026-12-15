@@ -90,7 +90,7 @@ func getbsize(_ spec : String?) -> (header : String, blocksize : UInt) {
   }
   var blocksize = n * mul
   if blocksize < 512 {
-    warnx("\(p): minimum blocksize is 512")
+    warnx("minimum blocksize is 512")
     form = ""
     blocksize = 512
     n = 512

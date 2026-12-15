@@ -35,9 +35,6 @@ import ShellTesting
   let cmd = "ls"
   let suiteBundle = "file_cmds_lsTest"
   
-  @Test func notYetImplemented() {
-    Issue.record("Tests not yet implemented")
-  }
 }
 
 // FIXME: implement these

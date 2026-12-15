@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (c) 1989, 1993, 1994
- *  The Regents of the University of California.  All rights reserved.
+ *	The Regents of the University of California.  All rights reserved.
  *
  * This code is derived from software contributed to Berkeley by
  * Michael Fischbein.
@@ -35,18 +35,61 @@
  * SUCH DAMAGE.
  */
 
+
 import CMigration
-import Darwin
 
 func howmany(_ x : Int, _ y : Int) -> Int {
   return x / y + ((x % y) == 0 ? 0 : 1) /* # y's == x bits? */
 }
 
+/// What is known about one entry for the long listing.
+final class NAMES {
+  var user = ""
+  var group = ""
+  var flags = ""
+  var attributes : [(name : String, size : Int)] = []   /* f_xattr */
+  var aclLines : [String] = []                          /* f_acl */
+  var mode_suffix : ls.ModeSuffix = .space              /* @ | + | % | <space> */
+}
 
 extension ls {
 
+  enum ModeSuffix : Character {
+    case at = "@"
+    case plus = "+"
+    case percent = "%"
+    case space = " "
+  }
 
- // static int output;    /* If anything output. */
+  /// How the entries are laid out (chosen while the options are parsed).
+  enum PrintFormat { case single, long, stream, columns }
+
+  struct DISPLAY {
+    var list : [FTSEntry] = []
+    var names : [NAMES?] = []     /* what is known about each of the entries in the list */
+    var btotal : UInt = 0
+    var maxlen : UInt = 0
+    var s_block : UInt = 0
+    var s_flags : UInt = 0
+    var s_label : UInt = 0
+    var s_group : UInt = 0
+    var s_inode : UInt = 0
+    var s_nlink : UInt = 0
+    var s_size : UInt = 0
+    var s_user : UInt = 0
+  }
+
+  /*
+   * MAKENINES(n) turns n into (10**n)-1.  This is useful for converting a width
+   * into a number that wide in decimal.
+   */
+  private func makeNines(_ n : UInt) -> UInt {
+    var i : UInt = 1
+    for _ in 0..<n { i *= 10 }
+    return i - 1
+  }
+
+  private func digits(_ n : UInt64) -> UInt { UInt(String(n).count) }
 
   /*
    * Traverse() walks the logical directory structure specified by the argv list
@@ -54,16 +97,11 @@ extension ls {
    * traversal it passes linked lists of structures to display() which represent
    * a superset (may be exact set) of the files to be displayed.
    */
-  func traverse(_ args :[String], _ ff : FTSFlags) {
-    //    FTSENT *p, *chp;
-    //    int ch_options, error;
-
+  func traverse(_ args : [String], _ ff : FTSFlags) {
     let j = Comparer(options.f_samesort, options.f_listdir, options.sortfcn)
     let k = options.f_nosort ? nil : j.mastercmp
-    guard let ftsp = try? FTSWalker(path: options.args, options: options.fts_options, sort: k) else {
-      //    if ((ftsp = fts_open(argv, options, options.f_nosort ? NULL : mastercmp)) == NULL) {
+    guard let ftsp = try? FTSWalker(path: args, options: ff, sort: k) else {
       err(1, "fts_open")
-      return
     }
 
     /*
@@ -71,46 +109,40 @@ extension ls {
      * replicated and signalled on the next call to fts_read() below.
      */
     let chp = ftsp.children
-    display(nil, chp)
-
-    if (options.f_listdir) {
-      //      fts_close(ftsp);
-      return;
+    if !chp.isEmpty {
+      display(nil, chp)
     }
 
-    /*
-     * If not recursing down this tree and don't need stat info, just get
-     * the names.
-     */
-    let ch_options = !options.f_recursive && options.fts_options.contains(.NOSTAT) ? FTSFlags.NAMEONLY : []
+    if options.f_listdir {
+      return
+    }
 
-    var rval : Int32 = 0
-  loop:
+    var failure : Int32 = 0
+    loop:
     for var p in ftsp {
       switch p.info {
         case .DC:
           warnx("\(p.name!): directory causes a cycle")
-          if (unix2003_compat) {
-            rval = 1;
+          if unix2003_compat {
+            r.rval = 1
           }
         case .DNR, .ERR:
-          warnx("\(p.path): \(p.errno.localizedDescription)")
-          rval = 1
+          warnx("\(p.path): \(errorText(p.errno.code))")
+          r.rval = 1
         case .D:
-          if p.level != CMigration.FTS_ROOTLEVEL &&
-              p.name.hasPrefix(".") && !options.f_listdot {
-            p.setAction(FTSAction.SKIP)
-            break;
+          if p.level != CMigration.FTS_ROOTLEVEL && p.name.hasPrefix(".") && !options.f_listdot {
+            p.setAction(.SKIP)
+            break
           }
 
           if IS_DATALESS(p.statp) {
-            p.setAction(FTSAction.SKIP)
-            break;
+            p.setAction(.SKIP)
+            break
           }
 
-          if options.fts_options.contains(.XDEV) && p.dev != ftsp.dev {
-            p.setAction(FTSAction.SKIP)
-            break;
+          if ff.contains(.XDEV) && p.dev != ftsp.dev {
+            p.setAction(.SKIP)
+            break
           }
 
           /*
@@ -119,124 +151,87 @@ extension ls {
            * directory with its name.
            */
           if r.output {
-            print("")
+            out("\n")
             printname(p.path)
-            print(":")
-          } else if options.args.count > 1 {
+            out(":\n")
+          } else if args.count > 1 {
             printname(p.path)
-            print(":")
+            out(":\n")
             r.output = true
           }
-//          if ch_options.contains(.NAMEONLY) {
-//            chp = ftsp.childNames
-//          } else {
-          var chp = ftsp.children
-//          }
-//          chp = fts_children(ftsp, ch_options);
-          if unix2003_compat && options.fts_options.contains(.LOGICAL) {
-            for var curr in chp {
-              if curr.info == FTSInfo.SLNONE {
-                curr.number = NO_PRINT
-              }
+          let chp = ftsp.children
+          /* (when only the names are wanted, C asks fts for just the names, which can't tell about a dangling link) */
+          let namesOnly = !options.f_recursive && ff.contains(.NOSTAT)
+          if unix2003_compat && ff.contains(.LOGICAL) && !namesOnly {
+            for var curr in chp where curr.info == .SLNONE {
+              curr.number = NO_PRINT
             }
           }
           display(p, chp)
 
           if !options.f_recursive && !chp.isEmpty {
-            p.setAction(FTSAction.SKIP)
+            p.setAction(.SKIP)
           }
-          break;
         case .SLNONE:  /* Same as default unless Unix conformance */
           if unix2003_compat {
-            if options.fts_options.contains(.LOGICAL) {  /* -L was specified */
-              warnx("\(p.name!): \(p.errno.localizedDescription)")
-              rval = 1
+            if ff.contains(.LOGICAL) {  /* -L was specified */
+              warnx("\(p.name!): \(errorText(p.errno.code != 0 ? p.errno.code : ENOENT))")
+              r.rval = 1
             }
           }
         case .DP:
           /* If we have fts_errno set from the preorder run, just bail out */
-          if p.errno.code != 0  {
-            errno = p.errno.code
+          if p.errno.code != 0 {
+            failure = p.errno.code
             break loop
           }
         default:
-          break;
+          break
       }
     }
-    //  out:
+
     /* Map ENEEDAUTH to EPERM which is a well-known error code */
-    let error = (errno == ENEEDAUTH) ? EPERM : errno;
-    errno = error;
-    if 0 != errno {
-      err(1, "fts_read")
+    if failure == 0 { failure = ftsp.error?.code ?? 0 }
+    if failure == ENEEDAUTH { failure = EPERM }
+    if failure != 0 {
+      warnc(failure, "fts_read")
+      exit(1)
     }
   }
 
   /*
-   * Display() takes a linked list of FTSENT structures and passes the list
+   * Display() takes a list of FTSENT structures and passes the list
    * along with any other necessary information to the print function.  P
    * points to the parent directory of the display list.
    */
   func display(_ p : FTSEntry?, _ list : [FTSEntry]) {
-/*    struct stat *sp;
-    DISPLAY d;
-    FTSENT *cur;
-    off_t maxsize;
-    u_int64_t maxblock;
-    ino_t maxinode;
-    u_int64_t btotal, labelstrlen, maxlen, maxnlink;
-
-    u_int64_t maxlabelstr;
-    u_int sizelen;
-    size_t flen, ulen, glen;
-    char *initmax;
-    int entries, needstats;
-    char *flags, *labelstr = NULL;
-
-    char ngroup[STRBUF_SIZEOF(uid_t) + 1];
-    char nuser[STRBUF_SIZEOF(gid_t) + 1];
-
-    acl_entry_t dummy;
-    ssize_t xattr_size;
-    char *filename;
-    char path[MAXPATHLEN+1];
-
-    u_long width[9];
-    int i;
-*/
-
     let needstats = options.f_inode || options.f_longform || options.f_size
-    var flen = 0
     var btotal = UInt(0)
 
-    var np = NAMES()
-
     let LS_COLWIDTHS_FIELDS = 9
-    var initmax = Environment["LS_COLWIDTHS"]
     var width = Array(repeating: UInt(0), count: LS_COLWIDTHS_FIELDS)
     var d = DISPLAY()
-    var user : String
-    var group : String
 
-    if var initmax {
-      var exl = false
-      for i in 0..<LS_COLWIDTHS_FIELDS {
-        if initmax.isEmpty { exl = true; break }
-        if initmax.hasPrefix(":") {
+    if let initmax = Environment["LS_COLWIDTHS"] {
+      let s = Array(initmax.utf8)
+      var at = 0
+      var i = 0
+      while i < LS_COLWIDTHS_FIELDS && at < s.count {
+        if s[at] == UInt8(ascii: ":") {
           width[i] = 0
         } else {
-          let k = initmax.prefix { $0.isWholeNumber }
-          width[i] = UInt(k) ?? 0
-          initmax.removeFirst(k.count)
-          initmax = String(initmax.drop { $0.isWhitespace })
-          if !initmax.hasPrefix(":") { exl = true; break }
-          initmax.removeFirst()
+          while at < s.count && (s[at] == 32 || (s[at] >= 9 && s[at] <= 13)) { at += 1 }
+          var v : UInt = 0
+          while at < s.count && s[at] >= 48 && s[at] <= 57 { v = v &* 10 &+ UInt(s[at] - 48); at += 1 }
+          width[i] = v
+          while at < s.count && (s[at] == 32 || (s[at] >= 9 && s[at] <= 13)) { at += 1 }
+          if at >= s.count || s[at] != UInt8(ascii: ":") { break }
+          at += 1
         }
+        i += 1
       }
-      if exl {
-        if (!options.f_color) {
-          r.f_notabs = false
-        }
+      if i < LS_COLWIDTHS_FIELDS && !options.f_color {
+        r.f_notabs = false
       }
     }
 
@@ -249,22 +244,21 @@ extension ls {
     var maxflags = width[5]
     var maxsize = width[6]
     var maxlen = width[7]
-    var maxlabelstr = width[8]
 
-    maxinode = MAKENINES(maxinode)
-    maxblock = MAKENINES(maxblock)
-    maxnlink = MAKENINES(maxnlink)
-    maxsize = MAKENINES(maxsize)
+    maxinode = makeNines(maxinode)
+    maxblock = makeNines(maxblock)
+    maxnlink = makeNines(maxnlink)
+    maxsize = makeNines(maxsize)
 
-    d.s_size = 0;
-    var entries = UInt(0)
-    var rval : Int32 = 0
+    d.s_size = 0
+    var entries = 0
+    var names = [NAMES?](repeating: nil, count: list.count)
 
-    for var cur in list {
+    for (index, var cur) in list.enumerated() {
       if cur.info == .ERR || cur.info == .NS {
-        warnx("\(cur.name!): \(cur.errno.localizedDescription)")
+        warnx("\(cur.name!): \(errorText(cur.errno.code))")
         cur.number = NO_PRINT
-        rval = 1
+        r.rval = 1
         continue
       }
       /*
@@ -275,7 +269,7 @@ extension ls {
         /* Directories will be displayed later. */
         if cur.info == .D && !options.f_listdir {
           cur.number = NO_PRINT
-          continue;
+          continue
         }
       } else {
         /* Only display dot file if -a/-A set. */
@@ -284,140 +278,63 @@ extension ls {
           continue
         }
       }
-      if cur.name.count > maxlen {
-        maxlen = UInt(cur.name.count)
+      maxlen = max(maxlen, UInt(cur.name.utf8.count))
+      if options.f_octal || options.f_octal_escape {
+        maxlen = max(maxlen, UInt(len_octal(cur.name)))
       }
-      if (options.f_octal || options.f_octal_escape) {
-        let t = len_octal(cur.name, cur.name.count)
-
-        if (t > maxlen) {
-          maxlen = UInt(t)
-        }
-      }
-      if (needstats) {
+      if needstats {
         let sp = cur.statp
-        if sp.blocksAllocated > maxblock {
-          maxblock = UInt(sp.blocksAllocated)
-        }
-        if sp.inode.rawValue > maxinode {
-          maxinode = UInt(sp.inode.rawValue)
-        }
-        if sp.linkCount > maxnlink {
-          maxnlink = UInt(sp.linkCount)
-        }
-        if sp.size > maxsize {
-          maxsize = UInt(sp.size)
-        }
+        maxblock = max(maxblock, UInt(sp.blocksAllocated))
+        maxinode = max(maxinode, UInt(sp.inode.rawValue))
+        maxnlink = max(maxnlink, UInt(sp.linkCount))
+        maxsize = max(maxsize, UInt(sp.size))
 
         btotal += UInt(sp.blocksAllocated)
         if options.f_longform {
+          let np = NAMES()
           if options.f_numericonly {
-            let nuser = String(sp.userID.rawValue)
-            let ngroup = String(sp.groupID.rawValue)
-            user = nuser;
-            group = ngroup;
+            np.user = String(sp.userID.rawValue)
+            np.group = String(sp.groupID.rawValue)
           } else {
-            guard let u = Darwin.user_from_uid(sp.userID.rawValue, 0) else {
-              err(1, "user_from_uid")
-            }
-            user = String(cString: u)
-            /*
-             * user_from_uid(..., 0) only returns
-             * NULL in OOM conditions.  We could
-             * format the uid here, but (1) in
-             * general ls(1) exits on OOM, and (2)
-             * there is another allocation/exit
-             * path directly below, which will
-             * likely exit anyway.
-             */
-
-            guard let g = Darwin.group_from_gid(sp.groupID.rawValue, 0) else {
-            /* Ditto. */
-              err(1, "group_from_gid")
-            }
-            group = String(cString: g)
+            np.user = userName(sp.userID.rawValue)
+            np.group = groupName(sp.groupID.rawValue)
           }
-
-          maxuser = max(maxuser, UInt(user.count))
-          maxgroup = max(maxgroup, UInt(group.count))
-          var flags : String?
-
+          maxuser = max(maxuser, UInt(np.user.utf8.count))
+          maxgroup = max(maxgroup, UInt(np.group.utf8.count))
           if options.f_flags {
-            guard let f = fflagstostr(sp.flags) else {
-              err(1, "fflagstostr")
-            }
-            if f.isEmpty {
-              flags = "-"
-            } else {
-              flags = f
-            }
-            maxflags = max(maxflags, UInt(flags!.count))
-          } else {
-            flags = ""
+            guard let f = flagsString(sp.flags.rawValue) else { err(1, "fflagstostr") }
+            np.flags = f.isEmpty ? "-" : f
+            maxflags = max(maxflags, UInt(np.flags.utf8.count))
           }
-//          let labelstr = ""
 
-          np.user = user
-          np.group = group
-
-          var filename : String
-          if cur.level == CMigration.FTS_ROOTLEVEL {
-            filename = cur.name
-          } else {
-            filename = cur.parent!.accpath + "/" + cur.name
-          }
-          var xattr_size = listxattr(filename, nil, 0, XATTR_NOFOLLOW)
-          if xattr_size < 0 {
-            xattr_size = 0
-          }
-          if xattr_size > 0 && options.f_xattr {
-            /* collect sizes */
-            var xattr_names = Array(repeating: UInt8(0), count: xattr_size)
-            listxattr(filename, &xattr_names, xattr_size, XATTR_NOFOLLOW)
-            let names = xattr_names.split(separator: 0).dropLast()
-            let nams = names.map { p in String(decoding: p, as: UTF8.self) }
-            let sizes = nams.map { p in
-              p.withCString { getxattr(filename, $0, nil, 0, 0, XATTR_NOFOLLOW); }
-            }
-            np.xattr_sizes = sizes
-            np.attr_names = nams
+          let filename = cur.level == CMigration.FTS_ROOTLEVEL ? cur.name! : cur.parent!.accpath + "/" + cur.name
+          let attributes = extendedAttributes(filename)
+          if !attributes.isEmpty && options.f_xattr {
+            np.attributes = attributes
           }
           /* symlinks can not have ACLs */
-          np.acl = acl_get_link_np(filename, ACL_TYPE_EXTENDED)
-          if let npa = np.acl {
-            var dummy : OpaquePointer?
-            if (acl_get_entry(npa, ACL_FIRST_ENTRY.rawValue, &dummy) == -1) {
-              acl_free(UnsafeMutableRawPointer(npa))
-              np.acl = nil
-            }
-          }
-          if (xattr_size > 0) {
+          let acl = accessControlList(filename, isDirectory: sp.type == .directory, numeric: options.f_numericonly,
+                                      wanted: options.f_acl)
+          if !attributes.isEmpty {
             np.mode_suffix = .at
-          } else if let _ = np.acl {
+          } else if acl.exists {
             np.mode_suffix = .plus
           } else {
             np.mode_suffix = .space
           }
-          if (IS_DATALESS(sp)) {
-            np.mode_suffix = .percent;
+          if IS_DATALESS(sp) {
+            np.mode_suffix = .percent
           }
-          if !options.f_acl {
-            acl_free(UnsafeMutableRawPointer(np.acl));
-            np.acl = nil
+          if options.f_acl {
+            np.aclLines = acl.lines
           }
 
           if sp.type == .characterSpecial || sp.type == .blockSpecial {
-            let sizelen = "%#jx".cFormat(sp.specialDeviceID.rawValue).count
-            if d.s_size < sizelen {
-              d.s_size = UInt(sizelen)
-            }
+            let rdev = UInt64(sp.specialDeviceID.rawValue)
+            let sizelen = rdev == 0 ? 1 : UInt(String(rdev, radix: 16).count + 2)
+            d.s_size = max(d.s_size, sizelen)
           }
-
-          if options.f_flags {
-            np.flags = flags
-          }
-
-          cur.setPointer(np)
+          names[index] = np
         }
       }
       entries += 1
@@ -433,40 +350,29 @@ extension ls {
       return
     }
 
-    d.list = list;
-//    d.entries = entries;
-    d.maxlen = maxlen;
-    if (needstats) {
-      d.btotal = btotal;
-      d.s_block = UInt("%llu".cFormat(howmany(Int(maxblock), Int(options.blocksize))).count)
-      d.s_flags = maxflags;
-
-      d.s_group = maxgroup;
-      d.s_inode = UInt("%llu".cFormat(maxinode).count)
-      d.s_nlink = UInt("%llu".cFormat(maxnlink).count)
-      let sizelen = options.f_humanval ? HUMANVALSTR_LEN : "%lld".cFormat( maxsize).count
-      if d.s_size < sizelen {
-        d.s_size = UInt(sizelen)
-      }
-      d.s_user = maxuser;
+    d.list = list
+    d.names = names
+    d.maxlen = maxlen
+    if needstats {
+      d.btotal = btotal
+      d.s_block = digits(UInt64(howmany(Int(maxblock), Int(options.blocksize))))
+      d.s_flags = maxflags
+      d.s_group = maxgroup
+      d.s_inode = digits(UInt64(maxinode))
+      d.s_nlink = digits(UInt64(maxnlink))
+      let sizelen = options.f_humanval ? UInt(HUMANVALSTR_LEN) : digits(UInt64(maxsize))
+      d.s_size = max(d.s_size, sizelen)
+      d.s_user = maxuser
     }
-    if (options.f_thousands) {      /* make space for commas */
-      d.s_size += (d.s_size - 1) / 3;
+    if options.f_thousands {      /* make space for commas */
+      d.s_size += (d.s_size - 1) / 3
     }
-    options.printfcn?(d)
+    switch options.printfcn {
+      case .single: printscol(d)
+      case .long: printlong(d)
+      case .stream: printstream(d)
+      case .columns: printcol(d)
+    }
     r.output = true
-
-    if options.f_longform {
-      for cur in list {
-        if let np = cur.getPointer(NAMES.self) {
-          if let na = np.acl {
-            acl_free(UnsafeMutableRawPointer(na))
-          }
-          cur.setPointer(nil)
-        }
-      }
-    }
   }
-
-
 }
