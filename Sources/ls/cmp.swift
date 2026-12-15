@@ -86,7 +86,7 @@ struct Comparer : Sendable {
     n < 0 ? .orderedAscending : (n > 0 ? .orderedDescending : .orderedSame)
   }
 
-  private func coll(_ a : String, _ b : String) -> Int { collate(a, b) }
+  private func coll(_ a : String, _ b : String) -> Int { collate(Array(a.utf8), Array(b.utf8)) }
 
   /// Later (bigger) times sort first; a tie is settled by the name.
   private func bytime(_ a : (sec : Int, nsec : Int), _ b : (sec : Int, nsec : Int), _ x : FTSEntry, _ y : FTSEntry) -> Int {

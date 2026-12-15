@@ -57,93 +57,13 @@ func transferBufferSize() -> Int {
 
 // MARK: setmode(3)
 
-/// A change of mode written as `chmod` takes it (`setmode(3)`), to be applied with `getmode(3)`.
-final class ModeChange {
-  private let compiled : UnsafeMutableRawPointer
-
-  /// Compiles the change; nil if it isn't one.
-  static func compile(_ spec : String) -> ModeChange? {
-    setmode(spec).map { ModeChange($0) }
-  }
-
-  private init(_ compiled : UnsafeMutableRawPointer) {
-    self.compiled = compiled
-  }
-
-  deinit { free(compiled) }
-
-  /// What the mode becomes.
-  func apply(to mode : UInt32) -> UInt32 {
-    UInt32(getmode(compiled, mode_t(mode)))
-  }
-}
-
 // MARK: stat
 
-/// The kind of thing a path is.
-enum NodeKind {
-  case regular
-  case directory
-  case symlink
-  case other
-}
 
-/// What `stat(2)` says about something in the file system.
-struct NodeStat {
-  var kind : NodeKind
-  var device : Int64
-  var inode : UInt64
-  var size : Int64
-  var permissions : UInt32      // all the permission bits (ALLPERMS)
-  var uid : UInt32
-  var gid : UInt32
-  var flags : UInt32
-  var linkCount : Int
-  var accessed : (seconds : Int, nanoseconds : Int)
-  var modified : (seconds : Int, nanoseconds : Int)
-}
 
-/// What looking at something found: the information, or the error code.
-enum NodeLookup {
-  case found(NodeStat)
-  case failed(Int32)
 
-  var stat : NodeStat? {
-    if case .found(let s) = self { return s }
-    return nil
-  }
 
-  /// The error code of a lookup that failed, or 0.
-  var failure : Int32 {
-    if case .failed(let e) = self { return e }
-    return 0
-  }
-}
 
-private func makeNodeStat(_ sb : Darwin.stat) -> NodeStat {
-  let type = sb.st_mode & mode_t(S_IFMT)
-  let kind : NodeKind = type == mode_t(S_IFREG) ? .regular : type == mode_t(S_IFDIR) ? .directory :
-                        type == mode_t(S_IFLNK) ? .symlink : .other
-  return NodeStat(kind: kind, device: Int64(sb.st_dev), inode: UInt64(sb.st_ino), size: Int64(sb.st_size),
-                  permissions: UInt32(sb.st_mode) & ALLPERMS_BITS, uid: sb.st_uid, gid: sb.st_gid,
-                  flags: sb.st_flags, linkCount: Int(sb.st_nlink),
-                  accessed: (sb.st_atimespec.tv_sec, sb.st_atimespec.tv_nsec),
-                  modified: (sb.st_mtimespec.tv_sec, sb.st_mtimespec.tv_nsec))
-}
-
-/// Looks at `path`; a symlink at the end is followed only if `followLinks` (`stat(2)`, `lstat(2)`).
-func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
-  var sb = Darwin.stat()
-  guard fstatat(AT_FDCWD, path, &sb, followLinks ? 0 : AT_SYMLINK_NOFOLLOW) == 0 else { return .failed(errno) }
-  return .found(makeNodeStat(sb))
-}
-
-/// Looks at an open file (`fstat(2)`).
-func lookupDescriptor(_ fd : Int32) -> NodeLookup {
-  var sb = Darwin.stat()
-  guard fstat(fd, &sb) == 0 else { return .failed(errno) }
-  return .found(makeNodeStat(sb))
-}
 
 // MARK: files
 
@@ -216,32 +136,12 @@ func copyACL(from : Int32, to : Int32) -> Int32 {
 
 // MARK: changing things (each is 0 when it worked, or the error code)
 
-func unlinkPath(_ path : String) -> Int32 { unlink(path) == 0 ? 0 : errno }
-func removeEmptyDirectory(_ path : String) -> Int32 { rmdir(path) == 0 ? 0 : errno }
-func renamePath(_ from : String, to : String) -> Int32 { rename(from, to) == 0 ? 0 : errno }
 func hardLink(_ from : String, to : String) -> Int32 { link(from, to) == 0 ? 0 : errno }
 func symbolicLink(_ contents : String, at path : String) -> Int32 { symlink(contents, path) == 0 ? 0 : errno }
-func makeDirectory(_ path : String, mode : UInt32) -> Int32 { mkdir(path, mode_t(mode)) == 0 ? 0 : errno }
-func changeOwner(_ path : String, uid : UInt32, gid : UInt32) -> Int32 { chown(path, uid, gid) == 0 ? 0 : errno }
-func changeMode(_ path : String, mode : UInt32) -> Int32 { chmod(path, mode_t(mode)) == 0 ? 0 : errno }
-func changeFlags(_ path : String, flags : UInt32) -> Int32 { chflags(path, flags) == 0 ? 0 : errno }
 func changeOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 { fchown(fd, uid, gid) == 0 ? 0 : errno }
-func changeMode(_ fd : Int32, mode : UInt32) -> Int32 { fchmod(fd, mode_t(mode)) == 0 ? 0 : errno }
 func changeFlags(_ fd : Int32, flags : UInt32) -> Int32 { fchflags(fd, flags) == 0 ? 0 : errno }
 
-/// Sets the access and modification times of `path` (`utimensat(2)`).
-func setTimes(_ path : String, accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int)) -> Int32 {
-  var ts = [timespec(tv_sec: accessed.seconds, tv_nsec: accessed.nanoseconds),
-            timespec(tv_sec: modified.seconds, tv_nsec: modified.nanoseconds)]
-  return utimensat(AT_FDCWD, path, &ts, 0) == 0 ? 0 : errno
-}
 
-/// The absolute path with no symlinks in it (`realpath(3)`), or nil.
-func resolvedPath(_ path : String) -> (path : String?, error : Int32) {
-  guard let r = realpath(path, nil) else { return (nil, errno) }
-  defer { free(r) }
-  return (String(cString: r), 0)
-}
 
 // MARK: the log
 
@@ -281,15 +181,7 @@ func logEscaped(_ text : String, cStyle : Bool) -> String {
 
 // MARK: users and groups
 
-/// The id of the user called `name` (`getpwnam(3)`), or nil.
-func userID(named name : String) -> UInt32? {
-  getpwnam(name).map { $0.pointee.pw_uid }
-}
 
-/// The id of the group called `name` (`getgrnam(3)`), or nil.
-func groupID(named name : String) -> UInt32? {
-  getgrnam(name).map { $0.pointee.gr_gid }
-}
 
 /// The error code the last system call left (`errno`).
 func lastErrorCode() -> Int32 {
@@ -298,13 +190,3 @@ func lastErrorCode() -> Int32 {
 
 let EIO_CODE = EIO
 
-/// Finds the program called `name`: as it is if it has a "/", otherwise on the PATH (as `posix_spawnp(3)` would).
-func findExecutable(_ name : String) -> String? {
-  if name.contains("/") { return name }
-  let path = Environment["PATH"] ?? "/usr/bin:/bin"
-  for dir in path.split(separator: ":", omittingEmptySubsequences: false) {
-    let candidate = (dir.isEmpty ? "." : String(dir)) + "/" + name
-    if access(candidate, X_OK) == 0 { return candidate }
-  }
-  return nil
-}

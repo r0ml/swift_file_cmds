@@ -14,24 +14,6 @@ let modeCharacterDevice = mode_t(S_IFCHR)
 let modeBlockDevice = mode_t(S_IFBLK)
 let modeFIFO = mode_t(S_IFIFO)
 
-/// A change of mode written as `chmod` takes it (`setmode(3)`), to be applied with `getmode(3)`.
-final class ModeChange {
-  private let compiled : UnsafeMutableRawPointer
-
-  /// nil if the string isn't a mode.
-  init?(_ spec : String) {
-    guard let m = setmode(spec) else { return nil }
-    compiled = m
-  }
-
-  deinit { free(compiled) }
-
-  /// What the mode becomes.
-  func apply(to mode : mode_t) -> mode_t {
-    getmode(compiled, mode)
-  }
-}
-
 /// The umask (`umask(2)` can only be read by setting it).
 func currentUmask() -> mode_t {
   let m = umask(0)
@@ -52,16 +34,4 @@ func createFIFO(_ path : String, _ mode : mode_t) -> Int32 {
 /// Makes a device node (`mknod(2)`); 0 when that worked, or the error code.
 func createNode(_ path : String, _ mode : mode_t, _ device : UInt32) -> Int32 {
   Darwin.mknod(path, mode, dev_t(bitPattern: device)) == 0 ? 0 : errno
-}
-
-/// Changes the mode of what is at the path, following a symlink (`chmod(2)`); 0 when that worked, or the error code.
-func changeMode(_ path : String, _ mode : mode_t) -> Int32 {
-  chmod(path, mode) == 0 ? 0 : errno
-}
-
-/// The mode (type and permissions) and the device number of what is at the path, not following a symlink (`lstat(2)`).
-func lookupNode(_ path : String) -> (mode : mode_t, device : UInt32)? {
-  var sb = Darwin.stat()
-  guard lstat(path, &sb) == 0 else { return nil }
-  return (sb.st_mode, UInt32(bitPattern: sb.st_rdev))
 }

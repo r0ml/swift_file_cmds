@@ -8,45 +8,8 @@ import Darwin
 /// The longest path the system takes (`PATH_MAX`).
 let pathLimit = Int(PATH_MAX)
 
-/// What `stat(2)` says about something in the file system.
-struct NodeInfo {
-  var isDirectory : Bool
-  var isSymlink : Bool
-  var device : Int64
-  var inode : UInt64
-}
-
-/// What looking at a path found: the information, or the error code.
-enum NodeLookup {
-  case found(NodeInfo)
-  case failed(Int32)
-
-  var info : NodeInfo? {
-    if case .found(let i) = self { return i }
-    return nil
-  }
-}
-
-/// Looks at `path`; a symlink at the end is followed only if `followLinks` (`stat(2)`, `lstat(2)`).
-func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
-  var sb = Darwin.stat()
-  guard fstatat(AT_FDCWD, path, &sb, followLinks ? 0 : AT_SYMLINK_NOFOLLOW) == 0 else { return .failed(errno) }
-  let type = sb.st_mode & mode_t(S_IFMT)
-  return .found(NodeInfo(isDirectory: type == mode_t(S_IFDIR), isSymlink: type == mode_t(S_IFLNK),
-                         device: Int64(sb.st_dev), inode: UInt64(sb.st_ino)))
-}
-
-/// Removes a file (`unlink(2)`); 0 when that worked, or the error code.
-func unlinkNode(_ path : String) -> Int32 {
-  Darwin.unlink(path) == 0 ? 0 : errno
-}
-
-/// Removes an empty directory (`rmdir(2)`); 0 when that worked, or the error code.
-func removeEmptyDirectory(_ path : String) -> Int32 {
-  Darwin.rmdir(path) == 0 ? 0 : errno
-}
-
-/// Makes a symlink at `path` holding `contents` (`symlink(2)`); 0 when that worked, or the error code.
+/// Makes a symbolic link at `path` holding `contents` exactly as given (`symlink(2)`; a `FilePath` would drop
+/// a trailing slash); 0, or the error number.
 func makeSymlink(_ contents : String, at path : String) -> Int32 {
   Darwin.symlink(contents, path) == 0 ? 0 : errno
 }
@@ -70,6 +33,3 @@ func readAnswerFirstCharacter() -> UInt8? {
   return first == EOF ? nil : UInt8(truncatingIfNeeded: first)
 }
 
-let ENOTDIR_CODE = ENOTDIR
-let EISDIR_CODE = EISDIR
-let ENAMETOOLONG_CODE = ENAMETOOLONG

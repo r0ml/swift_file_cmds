@@ -309,7 +309,7 @@ let siginfo = Mutex<Bool>(false)
         /* Parse the text into an ACL */
         options.acl_input = parse_acl_entries(options.mode)
       }
-    } else if FileMode(parsing: options.mode) == nil {
+    } else if (try? FileMode(parsing: options.mode)) == nil {
       errx(1, "Invalid file mode: \(options.mode)")
     }
     return options
@@ -371,7 +371,7 @@ let siginfo = Mutex<Bool>(false)
       }
       else {
         let oldmode = p.statp.permissions.rawValue
-        guard let newmode = FileMode(parsing: options.mode, applyingTo: FileMode(oldmode))?.rawValue else {
+        guard let newmode = (try? FileMode(parsing: options.mode, applyingTo: FileMode(oldmode)))?.rawValue else {
           throw CmdErr(1, "Invalid file mode: \(options.mode)")
         }
         /*

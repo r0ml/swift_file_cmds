@@ -10,14 +10,15 @@ import Darwin
 
 // MARK: constants
 
-let ENOENT_CODE = ENOENT
-let EPERM_CODE = EPERM
 
 /// The error for a file that isn't what it should be (a bad compressed stream).
 let EFTYPE_CODE = EFTYPE
 
 /// What the C library's `errno` has now.
 func lastError() -> Int32 { errno }
+
+/// Leaves `code` as the last error, for `lastError()` to find.
+func rememberError(_ code : Int32) { errno = code }
 
 // MARK: signals
 
@@ -39,144 +40,39 @@ private func got_sigint(_ signo : Int32) {
    * Re-raise the signal to get the exit status right for conformance
    * purposes.
    */
-  signal(signo, SIG_DFL)
-  raise(signo)
+  Signal(signo).install(.default)
+  Signal(signo).raiseHere()
 }
 
-/// Catches SIGINFO and (unless it is being ignored) SIGINT.
+/// Arranges for control-T to ask for progress, and for an interrupt to remove the file being written (unless the
+/// interrupt is being ignored or handled already, which is left as it is).
 func installSignalHandlers() {
-  signal(SIGINFO, got_siginfo)
-  let previous = signal(SIGINT, SIG_IGN)
-  if unsafeBitCast(previous, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self) {
-    return   /* it was being ignored; leave it so */
+  Signal.information.install(.handler(got_siginfo))
+  if Signal.interrupt.hasDefaultAction {
+    Signal.interrupt.install(.handler(got_sigint))
   }
-  signal(SIGINT, got_sigint)
 }
 
 // MARK: file information
 
-/// What `stat(2)` says, for the parts gzip uses.
-struct FileInfo {
-  var device : Int64
-  var inode : UInt64
-  var size : Int64
-  var mode : UInt32
-  var links : UInt64
-  var uid : UInt32
-  var gid : UInt32
-  var accessSeconds : Int
-  var accessNanoseconds : Int
-  var modifySeconds : Int
-  var modifyNanoseconds : Int
-  var flags : UInt32
 
-  fileprivate init(_ sb : Darwin.stat) {
-    device = Int64(sb.st_dev)
-    inode = UInt64(sb.st_ino)
-    size = Int64(sb.st_size)
-    mode = UInt32(sb.st_mode)
-    links = UInt64(sb.st_nlink)
-    uid = sb.st_uid
-    gid = sb.st_gid
-    accessSeconds = Int(sb.st_atimespec.tv_sec)
-    accessNanoseconds = Int(sb.st_atimespec.tv_nsec)
-    modifySeconds = Int(sb.st_mtimespec.tv_sec)
-    modifyNanoseconds = Int(sb.st_mtimespec.tv_nsec)
-    flags = sb.st_flags
-  }
 
-  var isRegular : Bool { mode & UInt32(S_IFMT) == UInt32(S_IFREG) }
-  var isDirectory : Bool { mode & UInt32(S_IFMT) == UInt32(S_IFDIR) }
-}
 
-/// Looks at `path`; nil (and `lastError()`) if it can't be.
-func fileInfo(_ path : String, followLinks : Bool = true) -> FileInfo? {
-  var sb = Darwin.stat()
-  let r = followLinks ? stat(path, &sb) : lstat(path, &sb)
-  return r == 0 ? FileInfo(sb) : nil
-}
 
-/// Looks at an open file.
-func fileInfo(descriptor fd : Int32) -> FileInfo? {
-  var sb = Darwin.stat()
-  return fstat(fd, &sb) == 0 ? FileInfo(sb) : nil
-}
 
-/// Whether `fd` is a terminal.
-func isTerminal(_ fd : Int32) -> Bool { isatty(fd) != 0 }
-
-/// The time, in seconds since the epoch.
-func currentTime() -> Int { time(nil) }
-
-/// The date as `ctime(3)` has it, without the day of the week, the seconds and the year: "Jan  2 15:04".
-func listDate(_ seconds : Int) -> String {
-  var t = time_t(seconds)
-  var buf = [CChar](repeating: 0, count: 32)
-  guard ctime_r(&t, &buf) != nil else { return "" }
-  
-  let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-  let s = String(decoding: bytes, as: UTF8.self)
-
-  return String(s.dropFirst(4).prefix(12))
-}
 
 // MARK: files
 
-enum OpenMode {
-  case read
-  case readWrite
-  /// Write-only, a new file, readable and writable only by its owner.
-  case createExclusive
-}
 
-/// Opens `path`; the descriptor or -1.
-func openFile(_ path : String, _ mode : OpenMode) -> Int32 {
-  switch mode {
-    case .read: open(path, O_RDONLY)
-    case .readWrite: open(path, O_RDWR, 0)
-    case .createExclusive: open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-  }
-}
 
-func closeFile(_ fd : Int32) -> Int32 { close(fd) }
 
-func duplicate(_ fd : Int32) -> Int32 { dup(fd) }
 
-/// Takes away what is at `path`; 0 or the error code.
-@discardableResult
-func removeFile(_ path : String) -> Int32 {
-  unlink(path) == 0 ? 0 : errno
-}
 
-/// Reads up to `count` bytes (-1 when it can't).
-func readBytes(_ fd : Int32, _ buffer : UnsafeMutableRawPointer, _ count : Int) -> Int {
-  read(fd, buffer, count)
-}
 
-/// Writes up to `count` bytes (-1 when it can't).
-func writeBytes(_ fd : Int32, _ buffer : UnsafeRawPointer, _ count : Int) -> Int {
-  write(fd, buffer, count)
-}
 
-/// Reads at `offset`, leaving the file position alone.
-func readBytes(_ fd : Int32, _ buffer : UnsafeMutableRawPointer, _ count : Int, at offset : Int64) -> Int {
-  pread(fd, buffer, count, off_t(offset))
-}
 
-/// Goes to the start of the file.
-func rewind(_ fd : Int32) { lseek(fd, 0, SEEK_SET) }
 
-/// Goes to `offset` from the end of the file; false when it can't.
-func seekFromEnd(_ fd : Int32, _ offset : Int64) -> Bool {
-  lseek(fd, off_t(offset), SEEK_END) != -1
-}
 
-/// Reads one line of what is typed on standard input.
-func readAnswer() -> String {
-  var buf = [UInt8](repeating: 0, count: 10)
-  let n = read(STDIN_FILENO, &buf, 9)
-  return n > 0 ? String(decoding: buf[0..<n], as: UTF8.self) : ""
-}
 
 /// Sends the buffered standard output out; 0 or the error code.
 func flushStandardOutput() -> Int32 {
@@ -197,15 +93,7 @@ func setOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 {
   fchown(fd, uid, gid) == 0 ? 0 : errno
 }
 
-func setMode(_ fd : Int32, _ mode : UInt32) -> Int32 {
-  fchmod(fd, mode_t(mode)) == 0 ? 0 : errno
-}
 
-func setTimes(_ fd : Int32, accessSeconds : Int, accessNanoseconds : Int, modifySeconds : Int, modifyNanoseconds : Int) -> Int32 {
-  let times = [timespec(tv_sec: accessSeconds, tv_nsec: accessNanoseconds),
-               timespec(tv_sec: modifySeconds, tv_nsec: modifyNanoseconds)]
-  return futimens(fd, times) == 0 ? 0 : errno
-}
 
 func setFlags(_ fd : Int32, _ flags : UInt32) -> Int32 {
   fchflags(fd, flags) == 0 ? 0 : errno
@@ -238,18 +126,3 @@ func clearTypeAndCreator(_ fd : Int32) {
 
 // MARK: directories
 
-/// What is in a directory (not `.` and `..`); nil (and `lastError()`) if it can't be read.
-func directoryEntries(_ path : String) -> [String]? {
-  guard let d = opendir(path) else { return nil }
-  defer { closedir(d) }
-  var names = [String]()
-  while let e = readdir(d) {
-    let name = withUnsafePointer(to: &e.pointee.d_name) {
-      $0.withMemoryRebound(to: CChar.self, capacity: Int(e.pointee.d_namlen) + 1) { String(cString: $0) }
-    }
-    if name != "." && name != ".." {
-      names.append(name)
-    }
-  }
-  return names
-}

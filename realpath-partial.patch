@@ -1,0 +1,28 @@
+--- a/Sources/FilePath-extensions.swift
++++ b/Sources/FilePath-extensions.swift
+@@ -371,6 +371,25 @@
+     else { throw e! }
+   }
+ 
++  /// Resolves this path like `realpath(3)`, but keeps the partial result when resolution fails.
++  ///
++  /// When a component cannot be resolved (for example a symbolic link that points nowhere), the
++  /// system fills the output buffer with the path as far as it was resolved.  `realpath()` discards
++  /// that; this variant returns it, along with the error.
++  ///
++  /// - Returns: `path` is the canonical path, or the partially resolved path on failure (`nil` if
++  ///   nothing was resolved at all); `error` is `nil` on success.
++  func realpathPartial() -> (path: String?, error: POSIXErrno?) {
++    withUnsafeTemporaryAllocation(byteCount: Int(PATH_MAX) + 1, alignment: 1) { buf in
++      let base = buf.baseAddress!.assumingMemoryBound(to: CChar.self)
++      base.initialize(to: 0)
++      let failed = Darwin.realpath(self.string, base) == nil
++      let err = failed ? POSIXErrno(fn: "realpath") : nil
++      if base.pointee == 0 { return (nil, err) }
++      return (String(cString: base), err)
++    }
++  }
++
+   /// Recursively removes this path and all of its contents.
+   ///
+   /// For regular files, symbolic links, and other non-directory types, calls `unlink(2)`.

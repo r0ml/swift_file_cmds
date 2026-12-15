@@ -8,32 +8,6 @@ import Darwin
 /// The longest path the system takes (`PATH_MAX`).
 let pathLimit = Int(PATH_MAX)
 
-let EEXIST_CODE = EEXIST
-let EISDIR_CODE = EISDIR
-let ENAMETOOLONG_CODE = ENAMETOOLONG
-
-/// What `stat(2)` says about something in the file system.
-struct NodeInfo {
-  var isDirectory : Bool
-}
-
-/// What looking at a path found: the information, or the error code.
-enum NodeLookup {
-  case found(NodeInfo)
-  case failed(Int32)
-
-  var info : NodeInfo? {
-    if case .found(let i) = self { return i }
-    return nil
-  }
-}
-
-/// Looks at `path`; a symlink at the end is followed only if `followLinks` (`stat(2)`, `lstat(2)`).
-func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
-  var sb = Darwin.stat()
-  guard fstatat(AT_FDCWD, path, &sb, followLinks ? 0 : AT_SYMLINK_NOFOLLOW) == 0 else { return .failed(errno) }
-  return .found(NodeInfo(isDirectory: sb.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)))
-}
 
 /// Makes a hard link at `path` to `source`, following a symlink at the end of `source` (`linkat(2)`).
 /// 0 when that worked, or the error code.

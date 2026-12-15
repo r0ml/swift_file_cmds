@@ -471,7 +471,7 @@ extension gzip {
     /* if the chown fails, remove set-id bits as-per compress(1) */
     let chownError = setOwner(fd, uid: sb.uid, gid: sb.gid)
     if chownError != 0 {
-      if chownError != EPERM_CODE {
+      if chownError != Errno.notPermitted.rawValue {
         maybe_warn("couldn't fchown: \(file)", chownError)
       }
       sb.mode &= ~(UInt32(0o4000) | UInt32(0o2000))

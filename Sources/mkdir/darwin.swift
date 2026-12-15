@@ -8,57 +8,8 @@ import Darwin
 /// What the system calls a `mode_t`.
 typealias DirMode = mode_t
 
-let ENOTDIR_CODE = ENOTDIR
-let ENOENT_CODE = ENOENT
-let EEXIST_CODE = EEXIST
-let EISDIR_CODE = EISDIR
-
-/// A change of mode written as `chmod` takes it (`setmode(3)`), to be applied with `getmode(3)`.
-final class ModeChange {
-  private let compiled : UnsafeMutableRawPointer
-
-  /// Compiles the change; nil if it isn't one.
-  static func compile(_ spec : String) -> ModeChange? {
-    setmode(spec).map { ModeChange($0) }
-  }
-
-  private init(_ compiled : UnsafeMutableRawPointer) {
-    self.compiled = compiled
-  }
-
-  deinit { free(compiled) }
-
-  /// What the mode becomes.
-  func apply(to mode : DirMode) -> DirMode {
-    getmode(compiled, mode)
-  }
-}
 
 /// Sets the umask, and says what it was (`umask(2)`).
 func setUmask(_ mask : DirMode) -> DirMode {
   umask(mask)
-}
-
-/// Makes a directory (`mkdir(2)`); 0 when that worked, or the error code.
-func makeDirectoryNode(_ path : String, _ mode : DirMode) -> Int32 {
-  Darwin.mkdir(path, mode) == 0 ? 0 : errno
-}
-
-/// Sets the mode of what is at `path` (`chmod(2)`); 0 when that worked, or the error code.
-func changeMode(_ path : String, _ mode : DirMode) -> Int32 {
-  Darwin.chmod(path, mode) == 0 ? 0 : errno
-}
-
-/// What `stat(2)` found at a path.
-enum DirLookup {
-  case directory
-  case other
-  case failed(Int32)
-}
-
-/// What is at `path`, following symlinks.
-func lookupDirectory(_ path : String) -> DirLookup {
-  var sb = Darwin.stat()
-  guard fstatat(AT_FDCWD, path, &sb, 0) == 0 else { return .failed(errno) }
-  return sb.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) ? .directory : .other
 }

@@ -41,7 +41,7 @@ import CMigration
   struct CommandOptions {
     var name : String = ""
     /// The mode changes asked for with -m.
-    var modes : ModeChange?
+    var modes : String?
     /// The type of the node, and its mode (the type's bits, then the permissions: all read and write, less the umask).
     var mode : NodeMode = 0
     var pack : pack_t!
@@ -118,10 +118,13 @@ import CMigration
           errx(1, "\(v): invalid group name")
 
         case "m":
-          guard let m = ModeChange(v) else {
-            err(1, "Cannot set file mode `\(v)'")
+          do {
+            _ = try FileMode(parsing: v)
+          } catch {
+            warnc(error.code, "Cannot set file mode `\(v)'")
+            exit(1)
           }
-          options.modes = m
+          options.modes = v
         case "?":
           fallthrough
         default:
@@ -194,8 +197,8 @@ import CMigration
     }
 
     var mode = options.mode
-    if let m = options.modes {
-      mode = m.apply(to: mode)
+    if let m = options.modes, let changed = try? FileMode(parsing: m, applyingTo: FileMode(mode)) {
+      mode = changed.rawValue
     }
     setUmask(0)
 
@@ -314,4 +317,20 @@ usage: mknod [-rR] [-F format] [-m mode] [-g group]
     return (negative ? -value : value, i == bytes.count)
   }
 
+}
+
+/// Sets the permissions of what is at `path`, following a link; 0, or the error number.
+func changeMode(_ path : String, _ mode : NodeMode) -> Int32 {
+  do {
+    try FilePath(path).setPermissions(FilePermissions(rawValue: mode), followTargetSymlink: true)
+    return 0
+  } catch {
+    return error.code
+  }
+}
+
+/// The mode (type and permissions) and the device number of what is at the path, not following a symlink (`lstat(2)`).
+func lookupNode(_ path : String) -> (mode : NodeMode, device : UInt32)? {
+  guard let sb = try? Stat(for: path, followTargetSymlink: false) else { return nil }
+  return (sb.permissions.rawValue, UInt32(bitPattern: sb.specialDeviceID.rawValue))
 }

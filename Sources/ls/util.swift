@@ -171,3 +171,38 @@ extension ls {
     return len
   }
 }
+
+/// The name of a user; its number if it has no name (`user_from_uid(uid, 0)`).
+func userName(_ uid : UInt32) -> String {
+  getPasswd(of: Int(uid))?.name ?? String(uid)
+}
+
+/// The name of a group; its number if it has no name (`group_from_gid(gid, 0)`).
+func groupName(_ gid : UInt32) -> String {
+  getGroupEntry(of: Int(gid))?.name ?? String(gid)
+}
+
+/// The number of the month (0...11) at `seconds`, in the local time; nil if the time can't be broken down.
+func localMonth(_ seconds : Int) -> Int? {
+  POSIXtime(local: DateTime(seconds)).map { $0.month - 1 }
+}
+
+/// `strftime` of the local time at `seconds`.  When the time can't be broken down, the result is as long as the
+/// format, with `?` where the format has anything but a space.
+func formatLocalTime(_ format : String, _ seconds : Int) -> String {
+  guard let t = POSIXtime(local: DateTime(seconds)) else {
+    return String(format.utf8.prefix(80).map { $0 == UInt8(ascii: " ") ? Character(" ") : Character("?") })
+  }
+  return t.formatted(format)
+}
+
+/// A number with the locale's thousands separators.
+func withThousandsSeparators(_ n : Int64) -> String {
+  "%'lld".cFormat(n)
+}
+
+/// The mode as `strmode(3)` writes it, without the final space: "drwxr-xr-x".
+func modeString(_ mode : UInt32) -> String {
+  let text = strmode(FileType(rawValue: UInt16(truncatingIfNeeded: mode)), FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)))
+  return String(text.dropLast())
+}

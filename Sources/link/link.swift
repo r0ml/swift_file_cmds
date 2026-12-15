@@ -69,7 +69,7 @@ import CMigration
     var target = options.target
 
     if lookupNode(target, followLinks: false).info != nil {
-      warnc(EEXIST_CODE, target)
+      warnc(Errno.fileExists.rawValue, target)
       exit(1)
     }
 
@@ -81,7 +81,7 @@ import CMigration
       case .found(let sb):
         /* Only symbolic links to directories. */
         if sb.isDirectory {
-          warnc(EISDIR_CODE, source)
+          warnc(Errno.isDirectory.rawValue, source)
           exit(1)
         }
     }
@@ -94,7 +94,7 @@ import CMigration
     if target.utf8.last == 0x2F {
       let path = target + "/" + basename(source)
       if source.utf8.count >= pathLimit || path.utf8.count >= pathLimit {
-        warnc(ENAMETOOLONG_CODE, source)
+        warnc(Errno.fileNameTooLong.rawValue, source)
         exit(1)
       }
       target = path
@@ -119,4 +119,28 @@ import CMigration
   }
 
   var usage : String = "usage: link source_file target_file"
+}
+
+struct NodeInfo {
+  var isDirectory : Bool
+}
+
+enum NodeLookup {
+  case found(NodeInfo)
+  case failed(Int32)
+
+  var info : NodeInfo? {
+    if case .found(let i) = self { return i }
+    return nil
+  }
+}
+
+/// What is at `path` (following a symbolic link if `followLinks`), or the error number.
+func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
+  do {
+    let sb = try Stat(for: path, followTargetSymlink: followLinks)
+    return .found(NodeInfo(isDirectory: sb.type == .directory))
+  } catch {
+    return .failed(error.code)
+  }
 }

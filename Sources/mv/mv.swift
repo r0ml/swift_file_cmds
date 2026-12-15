@@ -488,3 +488,16 @@ usage: mv [-f | -i | -n] [-hv] source target
        mv [-f | -i | -n] [-v] source ... directory
 """
 }
+
+
+/// Looks the path up exactly as written (`stat(2)` or `lstat(2)`): `FilePath` drops a trailing separator, and the
+/// system fails the look-up of a file followed by one.
+///
+/// - Returns: what was found, or nil and the error code.
+func lookup(_ path : String, followLinks : Bool) -> (stat : Stat?, error : Int32) {
+  do {
+    return (try Stat(for: path, followTargetSymlink: followLinks), 0)
+  } catch {
+    return (nil, error.code)
+  }
+}

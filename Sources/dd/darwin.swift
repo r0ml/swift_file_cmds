@@ -66,7 +66,7 @@ extension FileDescriptor {
     if current == -1 {
       throw Errno(rawValue: errno)
     }
-    if Darwin.fcntl(rawValue, F_SETFL, current | O_SYNC) == -1 {
+    if Darwin.fcntl(rawValue, F_SETFL, current | FileDescriptor.OpenOptions.sync.rawValue) == -1 {
       throw Errno(rawValue: errno)
     }
   }
@@ -80,9 +80,4 @@ extension FileDescriptor {
     }
     return DeviceType(rawValue: type) ?? .other
   }
-}
-
-extension FileDescriptor.OpenOptions {
-  /// Each write waits until it is on the device.
-  static let synchronousWrites = FileDescriptor.OpenOptions(rawValue: O_SYNC)
 }

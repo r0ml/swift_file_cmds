@@ -11,19 +11,6 @@ let PATH_MAX_LENGTH = Int(PATH_MAX)
 /// The size mv reads and writes in (`MAXPHYS`).
 let MAXPHYS = 128 * 1024
 
-/// Looks the path up exactly as written (`stat(2)` or `lstat(2)`): `FilePath` drops a trailing separator, and the
-/// system fails the look-up of a file followed by one.
-///
-/// - Returns: what was found, or nil and the error code.
-func lookup(_ path : String, followLinks : Bool) -> (stat : Stat?, error : Int32) {
-  var sb = Darwin.stat()
-  let look = followLinks ? stat : lstat
-  if look(path, &sb) != 0 {
-    return (nil, errno)
-  }
-  return (Stat(rawValue: sb), 0)
-}
-
 /// Whether the process may write to the file (`access(2)` with `W_OK`).
 func isWritable(_ path : String) -> Bool {
   access(path, W_OK) == 0

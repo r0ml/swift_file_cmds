@@ -128,7 +128,7 @@ import CMigration
        * We were asked not to follow symlinks, but found one at
        * the target--simulate "not a directory" error
        */
-      warnc(ENOTDIR_CODE, targetdir)
+      warnc(Errno.notDirectory.rawValue, targetdir)
       exit(1)
     }
     switch lookupNode(targetdir, followLinks: true) {
@@ -212,7 +212,7 @@ import CMigration
         case .found(let sb):
           /* Only symbolic links to directories. */
           if sb.isDirectory {
-            warnc(EISDIR_CODE, source)
+            warnc(Errno.isDirectory.rawValue, source)
             return 1
           }
       }
@@ -227,7 +227,7 @@ import CMigration
                           (!options.hflag && lookupNode(target, followLinks: true).info?.isDirectory == true)) {
       let path = target + "/" + basename(source)
       if source.utf8.count >= pathLimit || path.utf8.count >= pathLimit {
-        warnc(ENAMETOOLONG_CODE, source)
+        warnc(Errno.fileNameTooLong.rawValue, source)
         return 1
       }
       target = path
@@ -327,4 +327,42 @@ import CMigration
 usage: ln [-s [-F] | -L | -P] [-f | -i] [-hnv] source_file [target_file]
        ln [-s [-F] | -L | -P] [-f | -i] [-hnv] source_file ... target_dir
 """
+}
+
+struct NodeInfo {
+  var isDirectory : Bool
+  var isSymlink : Bool
+  var device : Int64
+  var inode : UInt64
+}
+
+enum NodeLookup {
+  case found(NodeInfo)
+  case failed(Int32)
+
+  var info : NodeInfo? {
+    if case .found(let i) = self { return i }
+    return nil
+  }
+}
+
+/// What is at `path` (following a symbolic link if `followLinks`), or the error number.
+func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
+  do {
+    let sb = try Stat(for: path, followTargetSymlink: followLinks)
+    return .found(NodeInfo(isDirectory: sb.type == .directory, isSymlink: sb.type == .symbolicLink,
+                           device: Int64(sb.deviceID.rawValue), inode: UInt64(sb.inode.rawValue)))
+  } catch {
+    return .failed(error.code)
+  }
+}
+
+/// Removes the file or link at `path`; 0, or the error number.
+func unlinkNode(_ path : String) -> Int32 {
+  do { try FilePath(path).removeFile(); return 0 } catch { return error.code }
+}
+
+/// Removes the empty directory at `path`; 0, or the error number.
+func removeEmptyDirectory(_ path : String) -> Int32 {
+  do { try FilePath(path).removeDirectory(); return 0 } catch { return error.code }
 }

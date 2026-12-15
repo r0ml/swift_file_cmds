@@ -363,14 +363,14 @@ extension ls {
 
   func printlink(_ p : FTSEntry) {
     let name = p.level == CMigration.FTS_ROOTLEVEL ? p.name! : p.parent!.accpath + "/" + p.name
-    let (target, error) = linkTarget(name)
-    guard let target else {
+    do {
+      let target = try CMigration.readlink(name)
+      out(" -> ")
+      printname(target)
+    } catch {
       _ = flushStandardOutput()
-      printError("\nls: \(name): \(errorText(error))")
-      return
+      printError("\nls: \(name): \(errorText(error.code))")
     }
-    out(" -> ")
-    printname(target)
   }
 
   func printsize(_ width : Int, _ bytes : Int) {

@@ -30,20 +30,8 @@ func writeByteNow(_ c : UInt8) {
 
 // MARK: terminal, environment and time
 
-func standardOutputIsTerminal() -> Bool { isatty(STDOUT_FILENO) != 0 }
 
-/// The width of the terminal on standard output, if it says.
-func terminalColumns() -> Int? {
-  var win = winsize()
-  if ioctl(STDOUT_FILENO, TIOCGWINSZ, &win) != -1 && win.ws_col > 0 {
-    return Int(win.ws_col)
-  }
-  return nil
-}
 
-func isSuperuser() -> Bool { getuid() == 0 }
-
-func currentTime() -> Int { time(nil) }
 
 /// Whether the locale puts the day before the month.
 func dayComesFirst() -> Bool {
@@ -53,35 +41,6 @@ func dayComesFirst() -> Bool {
 func abbreviatedMonth(_ month : Int) -> String {
   let items = [ABMON_1, ABMON_2, ABMON_3, ABMON_4, ABMON_5, ABMON_6, ABMON_7, ABMON_8, ABMON_9, ABMON_10, ABMON_11, ABMON_12]
   return String(cString: nl_langinfo(items[month]))
-}
-
-/// The number of the month (0...11) at `seconds`, in the local time; nil if the time can't be broken down.
-func localMonth(_ seconds : Int) -> Int? {
-  var t = time_t(seconds)
-  var tm = Darwin.tm()
-  return localtime_r(&t, &tm) == nil ? nil : Int(tm.tm_mon)
-}
-
-/// `strftime` of the local time at `seconds`.  When the time can't be broken down, the result is as long as the
-/// format, with `?` where the format has anything but a space.
-func formatLocalTime(_ format : String, _ seconds : Int) -> String {
-  var t = time_t(seconds)
-  var tm = Darwin.tm()
-  if localtime_r(&t, &tm) == nil {
-    return String(format.utf8.prefix(80).map { $0 == UInt8(ascii: " ") ? Character(" ") : Character("?") })
-  }
-  var buf = [CChar](repeating: 0, count: 256)
-  let n = strftime(&buf, buf.count, format, &tm)
-  return String(decoding: buf[0..<n].map { UInt8(bitPattern: $0) }, as: UTF8.self)
-}
-
-/// A number with the locale's thousands separators.
-func withThousandsSeparators(_ n : Int64) -> String {
-  var buf = [CChar](repeating: 0, count: 64)
-  _ = withVaList([n]) { vsnprintf(&buf, buf.count, "%'lld", $0) }
-
-  let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-  return String(decoding: bytes, as: UTF8.self)
 }
 
 // MARK: characters
@@ -133,49 +92,10 @@ func displayWidth(_ s : String) -> Int {
   return width
 }
 
-/// How two names compare in the locale (`strcoll`): negative if the first comes first.
-func collate(_ a : String, _ b : String) -> Int { Int(strcoll(a, b)) }
-
 // MARK: users, groups, modes
 
-/// The name of a user; its number if it has no name (`user_from_uid(uid, 0)`).
-func userName(_ uid : UInt32) -> String {
-  guard let pw = getpwuid(uid), let n = pw.pointee.pw_name else { return String(uid) }
-  return String(cString: n)
-}
-
-func groupName(_ gid : UInt32) -> String {
-  guard let gr = getgrgid(gid), let n = gr.pointee.gr_name else { return String(gid) }
-  return String(cString: n)
-}
-
-/// The mode as `strmode(3)` writes it, without the final space: "drwxr-xr-x".
-func modeString(_ mode : UInt32) -> String {
-  var chars = [Character](repeating: "-", count: 10)
-  switch mode & UInt32(S_IFMT) {
-    case UInt32(S_IFDIR): chars[0] = "d"
-    case UInt32(S_IFCHR): chars[0] = "c"
-    case UInt32(S_IFBLK): chars[0] = "b"
-    case UInt32(S_IFREG): chars[0] = "-"
-    case UInt32(S_IFLNK): chars[0] = "l"
-    case UInt32(S_IFSOCK): chars[0] = "s"
-    case UInt32(S_IFIFO): chars[0] = "p"
-    case UInt32(S_IFWHT): chars[0] = "w"
-    default: chars[0] = "?"
-  }
-  let bits : [(UInt32, Int, Character)] = [
-    (UInt32(S_IRUSR), 1, "r"), (UInt32(S_IWUSR), 2, "w"), (UInt32(S_IXUSR), 3, "x"),
-    (UInt32(S_IRGRP), 4, "r"), (UInt32(S_IWGRP), 5, "w"), (UInt32(S_IXGRP), 6, "x"),
-    (UInt32(S_IROTH), 7, "r"), (UInt32(S_IWOTH), 8, "w"), (UInt32(S_IXOTH), 9, "x"),
-  ]
-  for (bit, at, c) in bits where mode & bit != 0 { chars[at] = c }
-  if mode & UInt32(S_ISUID) != 0 { chars[3] = mode & UInt32(S_IXUSR) != 0 ? "s" : "S" }
-  if mode & UInt32(S_ISGID) != 0 { chars[6] = mode & UInt32(S_IXGRP) != 0 ? "s" : "S" }
-  if mode & UInt32(S_ISVTX) != 0 { chars[9] = mode & UInt32(S_IXOTH) != 0 ? "t" : "T" }
-  return String(chars)
-}
-
-/// The file flags as `fflagstostr(3)` has them.
+/// The file flags as `fflagstostr(3)` has them.  (CMigration's `fflagstostr` lists them in bit order, where the system
+/// lists them in the order of its table: `uappnd,nodump`, not `nodump,uappnd`.)
 func flagsString(_ flags : UInt32) -> String? {
   guard let p = fflagstostr(UInt(flags)) else { return nil }
   defer { free(p) }
@@ -183,14 +103,6 @@ func flagsString(_ flags : UInt32) -> String? {
 }
 
 // MARK: files
-
-/// Where a symbolic link points; nil (and the error) if that can't be found.
-func linkTarget(_ path : String) -> (target : String?, error : Int32) {
-  var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
-  let n = readlink(path, &buf, buf.count - 1)
-  if n == -1 { return (nil, errno) }
-  return (String(decoding: buf[0..<n].map { UInt8(bitPattern: $0) }, as: UTF8.self), 0)
-}
 
 func errorText(_ code : Int32) -> String { String(cString: strerror(code)) }
 
@@ -398,6 +310,3 @@ enum Mode {
   static let setGID = UInt32(S_ISGID)
 }
 
-func setEnvironment(_ name : String, _ value : String) {
-  setenv(name, value, 1)
-}

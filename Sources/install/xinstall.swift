@@ -126,7 +126,7 @@ let BACKUP_SUFFIX = ".old"
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
-    var modeChange : ModeChange?
+    var modeChange : String?
     let go = BSDGetopt("B:bCcD:df:g:h:l:M:m:N:o:pSsT:Uv")
     do throws(CmdErr) {
      while let (k,v) = try go.getopt() {
@@ -179,10 +179,10 @@ let BACKUP_SUFFIX = ".old"
           options.metafile = v
         case "m":
           options.haveopt_m = true
-          guard let change = ModeChange.compile(v) else {
+          guard (try? FileMode(parsing: v)) != nil else {
             errx(EX_USAGE_CODE, "invalid file mode: \(v)")
           }
-          modeChange = change
+          modeChange = v
         case "o":
           options.haveopt_o = true
           options.owner = v
@@ -222,7 +222,10 @@ let BACKUP_SUFFIX = ".old"
      */
     let directoryType = UInt32(0o040000)
     if let modeChange {
-      options.mode = modeChange.apply(to: options.dodir ? directoryType : 0) & ~directoryType
+      let base = FileMode(InstallMode(options.dodir ? directoryType : 0))
+      if let changed = try? FileMode(parsing: modeChange, applyingTo: base) {
+        options.mode = UInt32(changed.rawValue) & ~directoryType
+      }
     }
 
     if Environment["DONTSTRIP"] != nil {

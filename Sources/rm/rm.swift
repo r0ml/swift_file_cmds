@@ -347,7 +347,7 @@ func takeInfo() -> Bool {
         switch (p.info) {
           case .DP, .DNR:
             do {
-              try target.removeDirectory()
+              try target.removeDirectory(dataless: true)
             } catch {
               failure = error
             }

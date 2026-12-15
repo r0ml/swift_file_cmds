@@ -113,7 +113,7 @@ final class Copier {
         oflags.insert(.truncate)
       }
       if flags.contains(.C_OFSYNC) {
-        oflags.insert(.synchronousWrites)
+        oflags.insert(.sync)
       }
       let DEFFILEMODE : FilePermissions = [.ownerRead, .ownerWrite, .groupRead, .groupWrite, .otherRead, .otherWrite]
 

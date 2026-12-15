@@ -195,3 +195,17 @@ import CMigration
     return component.allSatisfy { charset.contains($0) }
   }
 }
+
+
+/// Looks the path up (`stat(2)`) exactly as written: `FilePath` drops a trailing separator, and the system fails
+/// the look-up of a file followed by one ("notdir/").
+///
+/// - Returns: the error code, or nil when the look-up worked.
+func lookupError(_ path : String) -> Int32? {
+  do {
+    _ = try Stat(for: path)
+    return nil
+  } catch {
+    return error.code
+  }
+}

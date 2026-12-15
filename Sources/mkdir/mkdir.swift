@@ -78,10 +78,10 @@ import CMigration
     let allAccess : DirMode = 0o777
     var omode = allAccess
     if let m = options.mode {
-      guard let change = ModeChange.compile(m) else {
+      guard let change = try? FileMode(parsing: m, applyingTo: FileMode(allAccess)) else {
         errx(1, "invalid file mode: \(m)")
       }
-      omode = change.apply(to: allAccess)
+      omode = change.rawValue
     }
 
     var exitval = 0
@@ -92,7 +92,7 @@ import CMigration
       } else {
         let failure = makeDirectoryNode(arg, omode)
         if failure != 0 {
-          warnc(failure, failure == ENOTDIR_CODE || failure == ENOENT_CODE ? dirname(arg) : arg)
+          warnc(failure, failure == Errno.notDirectory.rawValue || failure == Errno.noSuchFileOrDirectory.rawValue ? dirname(arg) : arg)
           success = 0
         } else {
           success = 1
@@ -180,16 +180,17 @@ import CMigration
       if last { _ = setUmask(oumask) }
       let failure = makeDirectoryNode(pth, last ? omode : 0o777)
       if failure != 0 {
-        if failure == EEXIST_CODE || failure == EISDIR_CODE {
-          switch lookupDirectory(pth) {
-            case .failed(let e):
-              warnc(e, pth)
-              retval = 0
-            case .other:
-              warnc(last ? EEXIST_CODE : ENOTDIR_CODE, pth)
-              retval = 0
-            case .directory:
+        if failure == Errno.fileExists.rawValue || failure == Errno.isDirectory.rawValue {
+          do {
+            if try Stat(for: pth).type == .directory {
               if last { retval = 2 }
+            } else {
+              warnc(last ? Errno.fileExists.rawValue : Errno.notDirectory.rawValue, pth)
+              retval = 0
+            }
+          } catch {
+            warnc(error.code, pth)
+            retval = 0
           }
           if retval == 0 { break }
         } else {
@@ -207,4 +208,24 @@ import CMigration
   }
 
   var usage = "usage: mkdir [-pv] [-m mode] directory_name ..."
+}
+
+/// Makes the directory at `path` with `mode` (before the umask); 0, or the error number.
+func makeDirectoryNode(_ path : String, _ mode : DirMode) -> Int32 {
+  do {
+    try FilePath(path).makeDirectory(FilePermissions(rawValue: mode))
+    return 0
+  } catch {
+    return error.code
+  }
+}
+
+/// Sets the permissions of the directory at `path` (following a link); 0, or the error number.
+func changeMode(_ path : String, _ mode : DirMode) -> Int32 {
+  do {
+    try FilePath(path).setPermissions(FilePermissions(rawValue: mode), followTargetSymlink: true)
+    return 0
+  } catch {
+    return error.code
+  }
 }

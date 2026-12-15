@@ -63,7 +63,7 @@ let longOptions : [LongOption] = [
         doit = true
       }
     }
-    return doit && (standardOutputIsTerminal() || Environment["CLICOLOR_FORCE"] != nil)
+    return doit && (FileDescriptor.standardOutput.isTerminal || Environment["CLICOLOR_FORCE"] != nil)
   }
 
   func do_color(_ options : CommandOptions) -> Bool {
@@ -158,7 +158,7 @@ let longOptions : [LongOption] = [
     var blocksize : UInt = 0
     var termwidth = 80
     var d_first = dayComesFirst()
-    var my_now = currentTime()
+    var my_now = DateTime().secs
 
     var fts_options = FTSFlags()
 
@@ -176,11 +176,11 @@ let longOptions : [LongOption] = [
      /* Terminal defaults to -Cq, non-terminal defaults to -1. */
     /* a width that is not a number (or is negative) is 80 */
     func width(_ p : String) -> Int { Int(p).flatMap { $0 >= 0 ? $0 : nil } ?? 80 }
-    if standardOutputIsTerminal() {
+    if FileDescriptor.standardOutput.isTerminal {
       options.termwidth = 80
       if let p = Environment["COLUMNS"], !p.isEmpty {
         options.termwidth = width(p)
-      } else if let columns = terminalColumns() {
+      } else if let columns = FileDescriptor.standardOutput.terminalSize?.columns, columns > 0 {
         options.termwidth = columns
       }
       options.f_nonprint = true
@@ -275,7 +275,7 @@ let longOptions : [LongOption] = [
            * COLORFLAG_AUTO, because -G should not force color if
            * stdout isn't a tty.
            */
-          setEnvironment("CLICOLOR", "")
+          Environment["CLICOLOR"] = ""
           options.colorflag = .AUTO
         case "H":
           if unix2003_compat {
@@ -401,7 +401,7 @@ let longOptions : [LongOption] = [
     options.args = go.remaining
 
     /* Root is -A automatically unless -I. */
-    if !options.f_listdot && isSuperuser() && !options.f_noautodot {
+    if !options.f_listdot && userId == 0 && !options.f_noautodot {
       options.f_listdot = true
     }
 

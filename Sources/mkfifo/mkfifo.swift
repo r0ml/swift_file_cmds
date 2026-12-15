@@ -75,16 +75,15 @@ let BASEMODE : FifoMode = 0o666
      modified by the file creation mask */
 
     if options.f_mode {
-      let compiled = ModeChange.compile(options.modestr)
-      guard let change = compiled.change else {
-        if compiled.error != 0 {
-          warnc(compiled.error, "setmode")
+      do {
+        fifomode = try FileMode(parsing: options.modestr, applyingTo: FileMode(BASEMODE)).rawValue
+      } catch {
+        if error.code != 0 {
+          warnc(error.code, "setmode")
           exit(1)
         }
         errx(1, "invalid file mode: \(options.modestr)")
       }
-
-      fifomode = change.apply(to: BASEMODE)
     }
 
     let maskbits = clearUmask()	/* now must disable umask so -m mode won't be masked again */

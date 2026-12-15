@@ -8,29 +8,6 @@ import Darwin
 /// What the system calls a `mode_t`.
 typealias FifoMode = mode_t
 
-/// A change of mode written as `chmod` takes it (`setmode(3)`), to be applied with `getmode(3)`.
-final class ModeChange {
-  private let compiled : UnsafeMutableRawPointer
-
-  /// Compiles the change.  If that fails `error` is the error code `setmode` left (0 if it left none).
-  static func compile(_ spec : String) -> (change : ModeChange?, error : Int32) {
-    errno = 0
-    guard let m = setmode(spec) else { return (nil, errno) }
-    return (ModeChange(m), 0)
-  }
-
-  private init(_ compiled : UnsafeMutableRawPointer) {
-    self.compiled = compiled
-  }
-
-  deinit { free(compiled) }
-
-  /// What the mode becomes.
-  func apply(to mode : FifoMode) -> FifoMode {
-    getmode(compiled, mode)
-  }
-}
-
 /// Turns the umask off, and says what it was (`umask(2)`).
 func clearUmask() -> FifoMode {
   umask(0)

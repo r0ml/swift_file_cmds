@@ -26,12 +26,3 @@ func pathConfiguration(_ path : String, _ limit : PathLimit) -> Int? {
   let r = pathconf(path, limit == .nameMax ? _PC_NAME_MAX : _PC_PATH_MAX)
   return r == -1 && errno != 0 ? nil : r
 }
-
-/// Looks the path up (`stat(2)`) exactly as written: `FilePath` drops a trailing separator, and the system fails
-/// the look-up of a file followed by one ("notdir/").
-///
-/// - Returns: the error code, or nil when the look-up worked.
-func lookupError(_ path : String) -> Int32? {
-  var sb = stat()
-  return stat(path, &sb) == 0 ? nil : errno
-}
