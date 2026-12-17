@@ -100,6 +100,11 @@ func setTimes(_ fd : Int32, accessSeconds : Int, accessNanoseconds : Int, modify
   }
 }
 
+/// Sets the file flags of the open file; 0, or the error number.
+func setFlags(_ fd : Int32, _ flags : UInt32) -> Int32 {
+  do { try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags)); return 0 } catch { return error.code }
+}
+
 // MARK: descriptors
 //
 // Each of these answers as the system call did: -1 (or a negative result) when it failed, with the error left for

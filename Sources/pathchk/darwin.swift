@@ -17,12 +17,3 @@ let POSIX_PATH_MAX = Int(_POSIX_PATH_MAX)
 /// The limits to use when the system won't say.
 let NAME_MAX_DEFAULT = Int(NAME_MAX)
 let PATH_MAX_DEFAULT = Int(PATH_MAX)
-
-/// A limit of the file system holding `path` (`pathconf(2)`).
-///
-/// - Returns: the limit, -1 if there is none, or nil if the system couldn't say.
-func pathConfiguration(_ path : String, _ limit : PathLimit) -> Int? {
-  errno = 0
-  let r = pathconf(path, limit == .nameMax ? _PC_NAME_MAX : _PC_PATH_MAX)
-  return r == -1 && errno != 0 ? nil : r
-}

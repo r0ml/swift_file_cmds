@@ -6,7 +6,7 @@ import CMigration
 import Darwin
 
 /// The most a path can be (`PATH_MAX`, with its terminating NUL).
-let PATH_MAX_LENGTH = Int(PATH_MAX)
+let PATH_MAX_LENGTH = Int(Darwin.PATH_MAX)
 
 /// The size mv reads and writes in (`MAXPHYS`).
 let MAXPHYS = 128 * 1024
@@ -41,7 +41,3 @@ func setOwner(_ fd : FileDescriptor, user : UserID, group : GroupID) -> POSIXErr
   fchown(fd.rawValue, user.rawValue, group.rawValue) == 0 ? nil : POSIXErrno()
 }
 
-/// Changes the flags of an open file (`fchflags(2)`); nil when that worked.
-func setFlags(_ fd : FileDescriptor, _ flags : FileFlags) -> POSIXErrno? {
-  fchflags(fd.rawValue, flags.rawValue) == 0 ? nil : POSIXErrno()
-}

@@ -75,13 +75,13 @@ import CMigration
   }
 
   func runCommand() async throws(CmdErr) {
-    let allAccess : DirMode = 0o777
+    let allAccess = FileMode(0o777)
     var omode = allAccess
     if let m = options.mode {
-      guard let change = try? FileMode(parsing: m, applyingTo: FileMode(allAccess)) else {
+      guard let change = try? FileMode(parsing: m, applyingTo: allAccess) else {
         errx(1, "invalid file mode: \(m)")
       }
-      omode = change.rawValue
+      omode = change
     }
 
     var exitval = 0
@@ -142,9 +142,9 @@ import CMigration
    * Returns 1 if a directory has been created,
    * 2 if it already existed, and 0 on failure.
    */
-  func build(_ path : String, _ omode : DirMode) -> Int {
+  func build(_ path : String, _ omode : FileMode) -> Int {
     let bytes = Array(path.utf8)
-    var oumask : DirMode = 0
+    var oumask = FileMode(0)
     var retval = 1
     var first = true
     var last = false
@@ -173,12 +173,12 @@ import CMigration
          * We change the user's umask and then restore it,
          * instead of doing chmod's.
          */
-        oumask = setUmask(0)
-        _ = setUmask(oumask & ~0o300)
+        let oumask = FileMode.umask
+        FileMode(oumask.rawValue & ~0o300).setUmask()
         first = false
       }
-      if last { _ = setUmask(oumask) }
-      let failure = makeDirectoryNode(pth, last ? omode : 0o777)
+      if last { oumask.setUmask() }
+      let failure = makeDirectoryNode(pth, last ? omode : FileMode(0o777))
       if failure != 0 {
         if failure == Errno.fileExists.rawValue || failure == Errno.isDirectory.rawValue {
           do {
@@ -203,7 +203,7 @@ import CMigration
       }
       i += 1
     }
-    if !first && !last { _ = setUmask(oumask) }
+    if !first && !last { oumask.setUmask() }
     return retval
   }
 
@@ -211,9 +211,9 @@ import CMigration
 }
 
 /// Makes the directory at `path` with `mode` (before the umask); 0, or the error number.
-func makeDirectoryNode(_ path : String, _ mode : DirMode) -> Int32 {
+func makeDirectoryNode(_ path : String, _ mode : FileMode) -> Int32 {
   do {
-    try FilePath(path).makeDirectory(FilePermissions(rawValue: mode))
+    try FilePath(path).makeDirectory(FilePermissions(rawValue: mode.rawValue))
     return 0
   } catch {
     return error.code
@@ -221,9 +221,9 @@ func makeDirectoryNode(_ path : String, _ mode : DirMode) -> Int32 {
 }
 
 /// Sets the permissions of the directory at `path` (following a link); 0, or the error number.
-func changeMode(_ path : String, _ mode : DirMode) -> Int32 {
+func changeMode(_ path : String, _ mode : FileMode) -> Int32 {
   do {
-    try FilePath(path).setPermissions(FilePermissions(rawValue: mode), followTargetSymlink: true)
+    try FilePath(path).setPermissions(FilePermissions(rawValue: mode.rawValue), followTargetSymlink: true)
     return 0
   } catch {
     return error.code

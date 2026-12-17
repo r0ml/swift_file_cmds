@@ -5,10 +5,6 @@
 import CMigration
 import Darwin
 
-/// The longest path the system takes (`PATH_MAX`).
-let pathLimit = Int(PATH_MAX)
-
-
 /// Makes a hard link at `path` to `source`, following a symlink at the end of `source` (`linkat(2)`).
 /// 0 when that worked, or the error code.
 func makeHardLink(_ source : String, at path : String) -> Int32 {

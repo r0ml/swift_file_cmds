@@ -21,7 +21,7 @@ func deviceName(_ device : DeviceID, as type : FileType) -> String? {
 /// path as far as it was resolved is returned all the same, as it is by the system's stat; nil is returned
 /// if there is nothing at all.
 func resolvedPath(_ path : String) -> String? {
-  var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+  var buffer = [CChar](repeating: 0, count: Int(Darwin.PATH_MAX) + 1)
   _ = realpath(path, &buffer)
   
   if buffer[0] == 0 { return nil }

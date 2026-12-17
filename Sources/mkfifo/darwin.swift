@@ -5,15 +5,8 @@
 import CMigration
 import Darwin
 
-/// What the system calls a `mode_t`.
-typealias FifoMode = mode_t
-
-/// Turns the umask off, and says what it was (`umask(2)`).
-func clearUmask() -> FifoMode {
-  umask(0)
-}
 
 /// Makes a fifo (`mkfifo(2)`); 0 when that worked, or the error code.
-func createFIFO(_ path : String, _ mode : FifoMode) -> Int32 {
-  Darwin.mkfifo(path, mode) == 0 ? 0 : errno
+func createFIFO(_ path : String, _ mode : FileMode) -> Int32 {
+  Darwin.mkfifo(path, mode.rawValue) == 0 ? 0 : errno
 }

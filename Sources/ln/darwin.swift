@@ -5,9 +5,6 @@
 import CMigration
 import Darwin
 
-/// The longest path the system takes (`PATH_MAX`).
-let pathLimit = Int(PATH_MAX)
-
 /// Makes a symbolic link at `path` holding `contents` exactly as given (`symlink(2)`; a `FilePath` would drop
 /// a trailing slash); 0, or the error number.
 func makeSymlink(_ contents : String, at path : String) -> Int32 {

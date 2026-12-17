@@ -451,7 +451,7 @@ let info = Mutex<Bool>(false)
           joined.append(UInt8(ascii: "/"))
         }
         joined += tail
-        if joined.count >= PATH_MAX {
+        if joined.count >= CMigration.PATH_MAX {
           warnx("\(String(decoding: joined, as: UTF8.self)): name too long (not copied)")
           rval = true
           continue

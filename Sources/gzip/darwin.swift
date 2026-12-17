@@ -95,9 +95,6 @@ func setOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 {
 
 
 
-func setFlags(_ fd : Int32, _ flags : UInt32) -> Int32 {
-  fchflags(fd, flags) == 0 ? 0 : errno
-}
 
 /// Copies the extended attributes and the ACL from one file to another.
 func copyAttributes(from source : Int32, to target : Int32) {

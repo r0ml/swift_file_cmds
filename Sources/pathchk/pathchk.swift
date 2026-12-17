@@ -209,3 +209,8 @@ func lookupError(_ path : String) -> Int32? {
     return error.code
   }
 }
+
+/// What `pathconf(3)` says the limit is for `path`; nil if it can't say.
+func pathConfiguration(_ path : String, _ limit : PathLimit) -> Int? {
+  try? FilePath(path).pathconf(limit == .nameMax ? .NAME_MAX : .PATH_MAX)
+}

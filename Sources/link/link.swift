@@ -93,7 +93,7 @@ import CMigration
      */
     if target.utf8.last == 0x2F {
       let path = target + "/" + basename(source)
-      if source.utf8.count >= pathLimit || path.utf8.count >= pathLimit {
+      if source.utf8.count >= PATH_MAX || path.utf8.count >= PATH_MAX {
         warnc(Errno.fileNameTooLong.rawValue, source)
         exit(1)
       }

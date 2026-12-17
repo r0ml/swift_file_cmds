@@ -522,7 +522,7 @@ extension cp {
     if !options.Nflag && (ts == nil || fs.flags != ts!.flags) {
       var flagsError : Int32 = 0
       if let fd {
-        if fchflags(fd.rawValue, fs.flags.rawValue) != 0 { flagsError = errno }
+        do { try fd.setFlags(fs.flags) } catch { flagsError = error.code }
       } else {
         do {
           try target.setFlags(fs.flags, followTargetSymlink: !islink)

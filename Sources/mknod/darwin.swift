@@ -14,18 +14,6 @@ let modeCharacterDevice = mode_t(S_IFCHR)
 let modeBlockDevice = mode_t(S_IFBLK)
 let modeFIFO = mode_t(S_IFIFO)
 
-/// The umask (`umask(2)` can only be read by setting it).
-func currentUmask() -> mode_t {
-  let m = umask(0)
-  umask(m)
-  return m
-}
-
-/// Sets the umask.
-func setUmask(_ mask : mode_t) {
-  umask(mask)
-}
-
 /// Makes a fifo (`mkfifo(2)`); 0 when that worked, or the error code.
 func createFIFO(_ path : String, _ mode : mode_t) -> Int32 {
   mkfifo(path, mode) == 0 ? 0 : errno

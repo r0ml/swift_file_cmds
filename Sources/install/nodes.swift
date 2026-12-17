@@ -98,6 +98,10 @@ func changeFlags(_ path : String, flags : UInt32) -> Int32 {
   result { try FilePath(path).setFlags(FileFlags(rawValue: flags), followTargetSymlink: true) }
 }
 
+func changeFlags(_ fd : Int32, flags : UInt32) -> Int32 {
+  result { try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags)) }
+}
+
 func setTimes(_ path : String, accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int)) -> Int32 {
   func time(_ t : (seconds : Int, nanoseconds : Int)) -> FileTime {
     var d = DateTime(t.seconds)

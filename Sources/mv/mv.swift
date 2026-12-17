@@ -501,3 +501,8 @@ func lookup(_ path : String, followLinks : Bool) -> (stat : Stat?, error : Int32
     return (nil, error.code)
   }
 }
+
+/// Changes the flags of an open file; nil when that worked.
+func setFlags(_ fd : FileDescriptor, _ flags : FileFlags) -> POSIXErrno? {
+  do { try fd.setFlags(flags); return nil } catch { return error }
+}

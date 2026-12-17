@@ -139,7 +139,6 @@ func copyACL(from : Int32, to : Int32) -> Int32 {
 func hardLink(_ from : String, to : String) -> Int32 { link(from, to) == 0 ? 0 : errno }
 func symbolicLink(_ contents : String, at path : String) -> Int32 { symlink(contents, path) == 0 ? 0 : errno }
 func changeOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 { fchown(fd, uid, gid) == 0 ? 0 : errno }
-func changeFlags(_ fd : Int32, flags : UInt32) -> Int32 { fchflags(fd, flags) == 0 ? 0 : errno }
 
 
 

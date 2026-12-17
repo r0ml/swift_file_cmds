@@ -140,7 +140,7 @@ import CMigration
     options.name = options.args.removeFirst()
 
     // (all read and write, less the umask)
-    options.mode = 0o666 & ~currentUmask()
+    options.mode = 0o666 & ~FileMode.umask.rawValue
 
     let tt = options.args.removeFirst()
     switch tt {
@@ -200,7 +200,7 @@ import CMigration
     if let m = options.modes, let changed = try? FileMode(parsing: m, applyingTo: FileMode(mode)) {
       mode = changed.rawValue
     }
-    setUmask(0)
+    let _ = FileMode(0).setUmask()
 
     var failure = options.fifo ? createFIFO(options.name, mode) : createNode(options.name, mode, dev)
     if failure != 0 && failure == EEXIST && options.r_flag != 0 {

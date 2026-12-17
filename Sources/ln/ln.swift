@@ -194,7 +194,7 @@ import CMigration
 
     let dir1 = directoryPart(path1)
     let dir2 = directoryPart(path2)
-    if (dir1?.utf8.count ?? 0) >= pathLimit || (dir2?.utf8.count ?? 0) >= pathLimit { return false }
+    if (dir1?.utf8.count ?? 0) >= PATH_MAX || (dir2?.utf8.count ?? 0) >= PATH_MAX { return false }
 
     guard let sb1 = lookupNode(dir1 ?? ".", followLinks: true).info,
           let sb2 = lookupNode(dir2 ?? ".", followLinks: true).info else { return false }
@@ -226,7 +226,7 @@ import CMigration
                           lookupNode(target, followLinks: false).info?.isDirectory == true ||
                           (!options.hflag && lookupNode(target, followLinks: true).info?.isDirectory == true)) {
       let path = target + "/" + basename(source)
-      if source.utf8.count >= pathLimit || path.utf8.count >= pathLimit {
+      if source.utf8.count >= PATH_MAX || path.utf8.count >= PATH_MAX {
         warnc(Errno.fileNameTooLong.rawValue, source)
         return 1
       }
