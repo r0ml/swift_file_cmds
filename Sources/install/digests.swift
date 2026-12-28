@@ -119,7 +119,7 @@ func digest_file(_ name : String, _ t : xinstall.Digest) -> String? {
     case .SHA512: digestor = SHA512()
     case .NONE: return nil
   }
-  guard case .opened(let fd) = openForReading(name) else { return nil }
+  guard let fd = try? openForReading(name) else { return nil }
   defer { closeDescriptor(fd) }
   var buffer = [UInt8](repeating: 0, count: 32 * 1024)
   while true {

@@ -106,10 +106,10 @@ let BACKUP_SUFFIX = ".old"
     var destdir : String?
     var suffix = BACKUP_SUFFIX
 
-    var metafd : Int32?
+    var metafd : FileDescriptor?
     var iflags : IFlags = []
     var fset : UInt32 = 0
-    var mode : UInt32 = 0o755    // S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH
+    var mode : FilePermissions = FilePermissions(rawValue: 0o755)    // S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH
 
     var args : [String] = []
   }
@@ -224,7 +224,7 @@ let BACKUP_SUFFIX = ".old"
     if let modeChange {
       let base = FileMode(InstallMode(options.dodir ? directoryType : 0))
       if let changed = try? FileMode(parsing: modeChange, applyingTo: base) {
-        options.mode = UInt32(changed.rawValue) & ~directoryType
+        options.mode = FilePermissions(rawValue: (changed.rawValue) & UInt16(~directoryType))
       }
     }
 
@@ -282,11 +282,10 @@ let BACKUP_SUFFIX = ".old"
     }
 
     if let m = options.metafile {
-      switch openLog(m) {
-        case .opened(let fd):
-          options.metafd = fd
-        case .failed(let e):
-          warnc(e, "open \(m)")
+      do {
+        options.metafd = try openLog(m)
+      } catch {
+          warnc(error, "open \(m)")
       }
     } else {
       options.digesttype = .NONE

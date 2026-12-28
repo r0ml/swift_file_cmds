@@ -52,8 +52,8 @@ extension xinstall {
    *  Compare two files; true means files differ.
    *  Compute digest and return it unless one was already worked out.
    */
-  func compare(_ from_fd : Int32, _ from_name : String, _ from_len : Int,
-               _ to_fd : Int32, _ to_name : String, _ to_len : Int, _ existing : String?) -> (differs : Bool, digest : String?) {
+  func compare(_ from_fd : FileDescriptor, _ from_name : String, _ from_len : Int,
+               _ to_fd : FileDescriptor, _ to_name : String, _ to_len : Int, _ existing : String?) -> (differs : Bool, digest : String?) {
     if from_len != to_len {
       return (true, existing)
     }
@@ -102,18 +102,17 @@ extension xinstall {
    * create_tempfile --
    *  create a temporary file based on path and open it
    */
-  func create_tempfile(_ path : String) -> (OpenResult, String) {
+  func create_tempfile(_ path : String) throws(Errno) -> (FileDescriptor, String) {
     let b = Array(path.utf8)
     let dir = b.lastIndex(of: 0x2F).map { String(decoding: b[...$0], as: UTF8.self) } ?? ""
-    let (r, temp) = makeTemporaryFile(dir + "INS@XXXXXX")
-    return (r, temp)
+    return try makeTemporaryFile(dir + "INS@XXXXXX")
   }
 
   /*
    * copy --
    *  copy from one file to another
    */
-  func copy(_ from_fd : Int32, _ from_name : String, _ to_fd : Int32, _ to_name : String, _ size : Int) throws(CmdErr) -> String? {
+  func copy(_ from_fd : FileDescriptor, _ from_name : String, _ to_fd : FileDescriptor, _ to_name : String, _ size : Int) throws(CmdErr) -> String? {
     /* Rewind file descriptors. */
     do {
       try rewindDescriptor(from_fd)
@@ -131,12 +130,14 @@ extension xinstall {
 
     /* Try a fast copy if no digest is requested */
     if options.digesttype == .NONE {
-      e = copyData(from: from_fd, to: to_fd)
-      if e == 0 {
+      do {
+        try copyData(from: from_fd, to: to_fd)
         copiedAll = true
-      } else if e != ENOTSUP_CODE {
-        try? unlinkPath(to_name)
-        quit(EX_OSERR_CODE, e, to_name)
+      } catch {
+        if error != Errno.notSupported {
+          try? unlinkPath(to_name)
+          try quit(EX_OSERR_CODE, POSIXErrno(error), to_name)
+        }
       }
       /* Fall back */
     }
@@ -187,7 +188,7 @@ extension xinstall {
    *  to run "strip -o to_name from_name" and return false on failure.
    *  Return true on success, with the digest of to_name.
    */
-  func strip(_ to_name : String, _ to_fd : Int32, _ from_name : String?, _ existing : String?) async throws(CmdErr) -> (Bool, String?) {
+  func strip(_ to_name : String, _ to_fd : FileDescriptor, _ from_name : String?, _ existing : String?) async throws(CmdErr) -> (Bool, String?) {
     let stripbin = Environment["STRIPBIN"] ?? "strip"
     
     var args : [String]
@@ -291,7 +292,7 @@ extension xinstall {
       do {
         try changeMode(path, mode: options.mode)
       } catch {
-        warnc(error, "chmod \(String(options.mode, radix: 8)) \(path)")
+        warnc(error, "chmod \(String(options.mode.rawValue, radix: 8)) \(path)")
       }
     }
     metadata_log(path, "dir", nil, nil, nil, 0)
@@ -306,7 +307,7 @@ extension xinstall {
   func metadata_log(_ path : String, _ type : String,
                     _ ts : (accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int))?,
                     _ slink : String?, _ digestresult : String?, _ size : Int,
-                    mode overrideMode : UInt32? = nil, owner overrideOwner : String? = nil,
+                    mode overrideMode : FilePermissions? = nil, owner overrideOwner : String? = nil,
                     group overrideGroup : String? = nil, fflags overrideFflags : String? = nil) {
     guard let fd = options.metafd else { return }
 
@@ -339,7 +340,7 @@ extension xinstall {
     var line = ".\(escaped.isEmpty ? "" : "/")\(escaped) type=\(type)"
     if let owner { line += " uname=\(owner)" }
     if let group { line += " gname=\(group)" }
-    line += " mode=\(mode == 0 ? "0" : "0" + String(mode, radix: 8))"
+    line += " mode=\(mode.rawValue == 0 ? "0" : "0" + String(mode.rawValue, radix: 8))"
     if let slink {
       line += " link=\(logEscaped(slink, cStyle: true))"
     }

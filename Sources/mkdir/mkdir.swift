@@ -145,7 +145,7 @@ import CMigration
    */
   func build(_ path : String, _ omode : FileMode) -> Int {
     let bytes = Array(path.utf8)
-    var oumask = FileMode(0)
+    let oumask = FileMode(0)
     var retval = 1
     var first = true
     var last = false

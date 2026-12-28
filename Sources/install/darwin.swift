@@ -68,73 +68,90 @@ func transferBufferSize() -> Int {
 // MARK: files
 
 /// What opening a file gave: the descriptor, or the error code.
-enum OpenResult {
+/*enum OpenResult {
   case opened(Int32)
   case failed(Errno)
 }
+*/
 
-func openForReading(_ path : String) -> OpenResult {
-  let fd = open(path, O_RDONLY, 0)
-  return fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd)
+func openForReading(_ path : String) throws(Errno) -> FileDescriptor {
+  do {
+    return try FileDescriptor.open(path, .readOnly)
+  } catch(let e as Errno) {
+    throw e
+  } catch {
+    fatalError(error.localizedDescription)
+  }
 }
 
 /// Makes a new file, which mustn't be there, to read and write (`O_RDWR|O_CREAT|O_EXCL`).
-func createNewFile(_ path : String, mode : UInt32) -> OpenResult {
-  let fd = open(path, O_RDWR | O_CREAT | O_EXCL, mode_t(mode))
-  return fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd)
+func createNewFile(_ path : String, mode : FilePermissions) throws(Errno) -> FileDescriptor {
+  do {
+    return try FileDescriptor.open(path, .readWrite, options: [.create, .exclusiveLock], permissions: mode)
+  } catch(let e as POSIXErrno) {
+    throw e.errno
+  } catch {
+    fatalError(error.localizedDescription)
+  }
 }
 
 /// Makes a file with a name from `template` (ending in XXXXXX) and opens it (`mkstemp(3)`).
-func makeTemporaryFile(_ template : String) -> (result : OpenResult, path : String) {
+func makeTemporaryFile(_ template : String) throws(Errno) -> (result : FileDescriptor, path : String) {
   var chars = Array(template.utf8CString)
   let fd = mkstemp(&chars)
   let bytes = chars.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
   let path = String(decoding: bytes, as: UTF8.self)
-  return (fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd), path)
+  if fd < 0 { throw Errno.lastErrnoValue }
+  return (FileDescriptor(rawValue: fd), path)
 }
 
-func closeDescriptor(_ fd : Int32) {
-  _ = close(fd)
+func closeDescriptor(_ fd : FileDescriptor) {
+  try? fd.close()
 }
 
 /// Goes to the start of the file; 0 when that worked, or the error code.
-func rewindDescriptor(_ fd : Int32) throws(Errno) {
-  if 0 <= lseek(fd, 0, SEEK_SET) { return }
-  throw Errno.lastErrnoValue
+func rewindDescriptor(_ fd : FileDescriptor) throws(Errno) {
+  do { 
+    try fd.seek(offset: 0, from: .start)
+  } catch(let e as Errno) {
+    throw e
+  } catch {
+    fatalError("not possible")
+  }
 }
 
 /// Reads up to `buffer.count` bytes; the count, or the negative of the error code.
-func readDescriptor(_ fd : Int32, into buffer : inout [UInt8], count : Int? = nil) -> Int {
-  let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, min(count ?? $0.count, $0.count)) }
+func readDescriptor(_ fd : FileDescriptor, into buffer : inout [UInt8], count : Int? = nil) -> Int {
+  let n = buffer.withUnsafeMutableBytes { read(fd.rawValue, $0.baseAddress, min(count ?? $0.count, $0.count)) }
   return n < 0 ? -Int(errno) : n
 }
 
 /// Writes the first `count` bytes; the count written, or the negative of the error code.
-func writeDescriptor(_ fd : Int32, from buffer : [UInt8], count : Int) -> Int {
-  let n = buffer.withUnsafeBytes { write(fd, $0.baseAddress, count) }
+func writeDescriptor(_ fd : FileDescriptor, from buffer : [UInt8], count : Int) -> Int {
+  let n = buffer.withUnsafeBytes { write(fd.rawValue, $0.baseAddress, count) }
   return n < 0 ? -Int(errno) : n
 }
 
 /// Makes the file's data safe on disk (`fsync(2)`); 0 when that worked, or the error code.
-func syncDescriptor(_ fd : Int32) throws(Errno) {
-  if fsync(fd) == -1 { throw Errno.lastErrnoValue }
+func syncDescriptor(_ fd : FileDescriptor) throws(Errno) {
+  if fsync(fd.rawValue) == -1 { throw Errno.lastErrnoValue }
 }
 
 /// Copies the data of a file, as sparse as it was (`fcopyfile(3)`); 0 when that worked, or the error code.
-func copyData(from : Int32, to : Int32) throws(Errno) {
-  if 0 != fcopyfile(from, to, nil, UInt32(COPYFILE_DATA | COPYFILE_DATA_SPARSE)) {
+func copyData(from : FileDescriptor, to : FileDescriptor) throws(Errno) {
+  if 0 != fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_DATA | COPYFILE_DATA_SPARSE)) {
     throw Errno.lastErrnoValue
   }
 }
 
 /// Copies the extended attributes of a file (`fcopyfile(3)`); 0 when that worked, or the error code.
-func copyExtendedAttributes(from : Int32, to : Int32) throws(Errno) {
-  if 0 != fcopyfile(from, to, nil, UInt32(COPYFILE_XATTR)) { throw Errno.lastErrnoValue }
+func copyExtendedAttributes(from : FileDescriptor, to : FileDescriptor) throws(Errno) {
+  if 0 != fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_XATTR)) { throw Errno.lastErrnoValue }
 }
 
 /// Copies the ACL of a file (`fcopyfile(3)`); 0 when that worked, or the error code.
-func copyACL(from : Int32, to : Int32) throws(Errno) {
-  if 0 == fcopyfile(from, to, nil, UInt32(COPYFILE_ACL)) {
+func copyACL(from : FileDescriptor, to : FileDescriptor) throws(Errno) {
+  if 0 == fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_ACL)) {
     return
   }
   throw Errno.lastErrnoValue
@@ -142,34 +159,49 @@ func copyACL(from : Int32, to : Int32) throws(Errno) {
 
 // MARK: changing things (each is 0 when it worked, or the error code)
 
-func hardLink(_ from : String, to : String) -> Int32 { link(from, to) == 0 ? 0 : errno }
-func symbolicLink(_ contents : String, at path : String) -> Int32 { symlink(contents, path) == 0 ? 0 : errno }
-func changeOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 { fchown(fd, uid, gid) == 0 ? 0 : errno }
+func hardLink(_ from : String, to : String) throws(Errno) {
+  if link(from, to) == 0 { return }
+  throw Errno.lastErrnoValue }
+func symbolicLink(_ contents : String, at path : String) throws(Errno) {
+  if 0 == symlink(contents, path) { return }
+  throw Errno.lastErrnoValue
+}
+
+func changeOwner(_ fd : FileDescriptor, uid : UInt32, gid : UInt32) throws(Errno) {
+  if 0 == fchown(fd.rawValue, uid, gid) { return }
+  throw Errno.lastErrnoValue
+}
 
 
 
 // MARK: the log
 
 /// Locks (or unlocks) all of the file open as `fd`, waiting for the lock (`fcntl(2)`); 0 when that worked, or the error code.
-func lockDescriptor(_ fd : Int32, unlock : Bool) throws(Errno) {
+func lockDescriptor(_ fd : FileDescriptor, unlock : Bool) throws(Errno) {
   var lock = flock()
   lock.l_start = 0
   lock.l_len = 0
   lock.l_whence = Int16(SEEK_SET)
   lock.l_type = Int16(unlock ? F_UNLCK : F_WRLCK)
-  if fcntl(fd, F_SETLKW, &lock) == -1 { throw Errno.lastErrnoValue }
+  if fcntl(fd.rawValue, F_SETLKW, &lock) == -1 { throw Errno.lastErrnoValue }
 }
 
 /// Opens the log to add to, making it if it isn't there.
-func openLog(_ path : String) -> OpenResult {
-  let fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o666)
-  return fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd)
+func openLog(_ path : String) throws(Errno) -> FileDescriptor {
+  do {
+    return try FileDescriptor.open(path, .writeOnly, options: [.append, .create], permissions: FilePermissions(rawValue:  0o666))
+  } catch(let e as Errno) {
+    throw e
+  } catch {
+    fatalError(error.localizedDescription)
+  }
+  
 }
 
 /// Writes all of `text` to the descriptor (a log line is written at once).
-func writeText(_ text : String, to fd : Int32) {
+func writeText(_ text : String, to fd : FileDescriptor) {
   let bytes = Array(text.utf8)
-  _ = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+  _ = bytes.withUnsafeBytes { write(fd.rawValue, $0.baseAddress, $0.count) }
 }
 
 /// Escapes `text` as the log wants it (`strsnvis(3)`).
@@ -183,15 +215,3 @@ func logEscaped(_ text : String, cStyle : Bool) -> String {
   let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
   return String(decoding: bytes, as: UTF8.self)
 }
-
-// MARK: users and groups
-
-
-
-/// The error code the last system call left (`errno`).
-func lastErrorCode() -> Int32 {
-  errno
-}
-
-let EIO_CODE = EIO
-

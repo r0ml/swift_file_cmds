@@ -106,15 +106,15 @@ let _PATH_RM = "/bin/rm"
      * If the stat on the target fails or the target isn't a directory,
      * try the move.  More than 2 arguments is an error in this case.
      */
-    if lookup(target, followLinks: true).stat?.type != .directory {
+    if (try? lookup(target, followLinks: true))?.type != .directory {
       if args.count > 2 {
         throw CmdErr(1, "\(target) is not a directory")
       }
       exit(await do_move(args[0], args[1]) ? 1 : 0)
     }
 
-    let fsb = lookup(args[0], followLinks: false).stat
-    let tsb = lookup(args[1], followLinks: false).stat
+    let fsb = try? lookup(args[0], followLinks: false)
+    let tsb = try? lookup(args[1], followLinks: false)
 
     if args.count == 2,
        let fsb,
@@ -132,7 +132,7 @@ let _PATH_RM = "/bin/rm"
        * permit the renaming of symlinks to case-variants.
        */
       if lastComponent(args[0]) != lastComponent(args[1]) {
-        exit(await do_move(args[0], args[1]) ? 1 : 0)
+        throw CmdErr(await do_move(args[0], args[1]) ? 1 : 0, "")
       }
     }
 
@@ -143,9 +143,7 @@ let _PATH_RM = "/bin/rm"
     if options.hflg {
       if args.count > 2 {
         // (the usage is only printed for a failure to parse the options)
-        var stderr = FileDescriptor.standardError
-        print(usage, to: &stderr)
-        exit(64)
+        throw CmdErr(64)
       }
 
       if let tsb, tsb.type == .symbolicLink {
@@ -171,25 +169,20 @@ let _PATH_RM = "/bin/rm"
         rval = 1
       } else {
         let newp = path + p
-        if unix2003 {
-          /*
-           * For Unix 2003 compatibility, check if old and new are
-           * same file, and produce an error * (like on Sun) that
-           * conformance test 66 in mv.ex expects.
-           */
-          if let fsb = lookup(argv, followLinks: true).stat,
-             let tsb = lookup(newp, followLinks: true).stat,
-             fsb.inode == tsb.inode && fsb.deviceID == tsb.deviceID && fsb.generationNumber == tsb.generationNumber {
-            var stderr = FileDescriptor.standardError
-            print("mv: \(argv) and \(newp) are identical", to: &stderr)
-            rval = 2 /* Like the Sun */
-          } else {
-            if await do_move(argv, newp) {
-              rval = 1
-            }
-          }
+        
+        /*
+         * For Unix 2003 compatibility, check if old and new are
+         * same file, and produce an error * (like on Sun) that
+         * conformance test 66 in mv.ex expects.
+         */
+        if let fsb = try? lookup(argv, followLinks: true),
+           let tsb = try? lookup(newp, followLinks: true),
+           fsb.inode == tsb.inode && fsb.deviceID == tsb.deviceID && fsb.generationNumber == tsb.generationNumber {
+          var stderr = FileDescriptor.standardError
+          print("mv: \(argv) and \(newp) are identical", to: &stderr)
+          rval = 2 /* Like the Sun */
         } else {
-          if await do_move(argv, path) {
+          if await do_move(argv, newp) {
             rval = 1
           }
         }
@@ -212,7 +205,7 @@ let _PATH_RM = "/bin/rm"
      */
     var ask = false
 
-    if !options.fflg && lookup(to, followLinks: true).stat != nil {
+    if !options.fflg && (try? lookup(to, followLinks: true)) != nil {
 
       /* prompt only if source exist */
       do {
@@ -233,7 +226,7 @@ let _PATH_RM = "/bin/rm"
         print("overwrite \(to)? \(YESNO)", terminator: "", to: &stderr)
         ask = true
       } else if !isWritable(to),
-                let sb = lookup(to, followLinks: true).stat,
+                let sb = try? lookup(to, followLinks: true),
                 FileDescriptor.standardInput.isTerminal {
         let modep = strmode(sb.type, sb.permissions)
         // (as user_from_uid and group_from_gid do, a number stands in for a name that isn't there)
@@ -259,7 +252,7 @@ let _PATH_RM = "/bin/rm"
      * with EXDEV.  Therefore, copy() doesn't have to perform the checks
      * specified in the Step 3 of the POSIX mv specification.
      */
-    var renameError : Int32 = 0
+    var renameError : POSIXErrno? = nil
     do {
       try posixRename(from: from, to: to)
       if options.vflg {
@@ -267,23 +260,25 @@ let _PATH_RM = "/bin/rm"
       }
       return false
     } catch {
-      renameError = error.code
+      renameError = error
     }
 
-    if renameError == EXDEV {
+    if renameError?.errno == Errno.improperLink {
       /*
        * If the source is a symbolic link and is on another
        * filesystem, it can be recreated at the destination.
        */
-      let found = lookup(from, followLinks: false)
-      guard let sb = found.stat else {
-        warnc(found.error, from)
+      var sb : Stat
+      do {
+        sb = try lookup(from, followLinks: false)
+      } catch {
+        warnc(error, from)
         return true
       }
       if sb.type != .symbolicLink {
         /* Can't mv(1) a mount point. */
         guard let resolved = try? FilePath(from).realpath() else {
-          warnc(errno, "cannot resolve \(from)")
+          warn("cannot resolve \(from)")
           return true
         }
         let path = resolved.string
@@ -294,8 +289,8 @@ let _PATH_RM = "/bin/rm"
           return true
         }
       }
-    } else {
-      warnc(renameError, "rename \(from) to \(to)")
+    } else if let renameError {
+      warnc(renameError.errno, "rename \(from) to \(to)")
       return true
     }
 

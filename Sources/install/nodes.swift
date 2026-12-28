@@ -17,7 +17,7 @@ struct NodeStat {
   var device : Int64
   var inode : UInt64
   var size : Int64
-  var permissions : UInt32      // all the permission bits (ALLPERMS)
+  var permissions : FilePermissions      // all the permission bits (ALLPERMS)
   var uid : UInt32
   var gid : UInt32
   var flags : UInt32
@@ -30,7 +30,7 @@ private func makeNodeStat(_ sb : Stat) -> NodeStat {
   let kind : NodeKind = sb.type == .regular ? .regular : sb.type == .directory ? .directory :
                         sb.type == .symbolicLink ? .symlink : .other
   return NodeStat(kind: kind, device: Int64(sb.deviceID.rawValue), inode: UInt64(sb.inode.rawValue), size: sb.size,
-                  permissions: UInt32(sb.permissions.rawValue) & ALLPERMS_BITS, uid: sb.userID.rawValue,
+                  permissions: FilePermissions(rawValue: (sb.permissions.rawValue) & UInt16(ALLPERMS_BITS)), uid: sb.userID.rawValue,
                   gid: sb.groupID.rawValue, flags: sb.flags.rawValue, linkCount: sb.linkCount,
                   accessed: (sb.st_atim.tv_sec, sb.st_atim.tv_nsec),
                   modified: (sb.st_mtim.tv_sec, sb.st_mtim.tv_nsec))
@@ -42,8 +42,8 @@ func lookupNode(_ path : String, followLinks : Bool) throws(POSIXErrno) -> NodeS
 }
 
 /// What the open descriptor `fd` is on.
-func lookupDescriptor(_ fd : Int32) throws(POSIXErrno) -> NodeStat {
-    return makeNodeStat(try Stat(for: FileDescriptor(rawValue: fd)))
+func lookupDescriptor(_ fd : FileDescriptor) throws(POSIXErrno) -> NodeStat {
+    return makeNodeStat(try Stat(for: fd))
 }
 
 func unlinkPath(_ path : String) throws(POSIXErrno) { try FilePath(path).removeFile() } 
@@ -59,20 +59,20 @@ func changeOwner(_ path : String, uid : UInt32, gid : UInt32) throws(POSIXErrno)
   try FilePath(path).setOwner(user: UserID(uid), group: GroupID(gid), followTargetSymlink: true)
 }
 
-func changeMode(_ path : String, mode : UInt32) throws(POSIXErrno) {
-  try FilePath(path).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)), followTargetSymlink: true)
+func changeMode(_ path : String, mode : FilePermissions) throws(POSIXErrno) {
+  try FilePath(path).setPermissions(mode, followTargetSymlink: true)
 }
 
-func changeMode(_ fd : Int32, mode : UInt32) throws(POSIXErrno) {
-  try FileDescriptor(rawValue: fd).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)))
+func changeMode(_ fd : FileDescriptor, mode : FilePermissions) throws(POSIXErrno) {
+  try fd.setPermissions(mode)
 }
 
 func changeFlags(_ path : String, flags : UInt32) throws(POSIXErrno) {
   try FilePath(path).setFlags(FileFlags(rawValue: flags), followTargetSymlink: true)
 }
 
-func changeFlags(_ fd : Int32, flags : UInt32) throws(POSIXErrno) {
-  try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags))
+func changeFlags(_ fd : FileDescriptor, flags : UInt32) throws(POSIXErrno) {
+  try fd.setFlags(FileFlags(rawValue: flags))
 }
 
 func setTimes(_ path : String, accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int)) throws(POSIXErrno) {
@@ -85,8 +85,8 @@ func setTimes(_ path : String, accessed : (seconds : Int, nanoseconds : Int), mo
 }
 
 /// The canonical path of `path`.
-func resolvedPath(_ path : String) -> (path : String?, error : Int32) {
-  do { return (try FilePath(path).realpath().string, 0) } catch { return (nil, error.code) }
+func resolvedPath(_ path : String) throws(POSIXErrno) -> String {
+  return try FilePath(path).realpath().string
 }
 
 func userID(named name : String) -> UInt32? {

@@ -391,7 +391,7 @@ final class Copier {
           if !flags.contains(.C_NOERROR) {
             try die(failure, inx.displayName("stdin"))
           }
-          warnc(failure, inx.displayName("stdin"))
+          gwarn("\(inx.displayName("stdin")): \(failure.description)")
           stats.summary()
 
           /*
@@ -404,7 +404,7 @@ final class Copier {
             do {
               _ = try inx.fd.seek(offset: Int64(inx.dbsz), from: .current)
             } catch {
-              warnc(errnoValue(error), inx.displayName("stdin"))
+              gwarn("\(inx.displayName("stdin")): \(errnoValue(error).description)")
             }
           }
 

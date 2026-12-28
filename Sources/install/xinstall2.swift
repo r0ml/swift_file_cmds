@@ -73,29 +73,30 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
    *  really do need mktemp semantics here as we will be creating a link.
    */
   func quiet_mktemp(_ template : String) throws(CmdErr) -> String? {
-    let (r, path) = makeTemporaryFile(template)
-    guard case .opened(let fd) = r else { return nil }
-    closeDescriptor(fd)
-    do {
-      try unlinkPath(path)
-    } catch {
-      try quit(EX_OSERR_CODE, error, "unlink \(path)")
+    if let (fd, path) = try? makeTemporaryFile(template) {
+      closeDescriptor(fd)
+      do {
+        try unlinkPath(path)
+      } catch {
+        try quit(EX_OSERR_CODE, error, "unlink \(path)")
+      }
+      return path
     }
-    return path
+    return nil
   }
 
   /*
    * do_link --
    *  make a hard link, obeying dorename if set
    *  return the error code on failure, or 0
+   * throws POSIXErrno, Errno, and CmdErr
    */
-  func do_link(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws(CmdErr) -> Int32 {
+  func do_link(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws {
     if let target_sb {
       guard let tmpl = try quiet_mktemp("\(to_name).inst.XXXXXX") else {
         try quit(EX_OSERR_CODE, POSIXErrno(Errno.lastErrnoValue), "\(to_name).inst.XXXXXX: mktemp")
       }
-      var ret = hardLink(from_name, to: tmpl)
-      if ret == 0 {
+      try hardLink(from_name, to: tmpl)
         if target_sb.kind == .directory {
           do {
             try removeEmptyDirectory(to_name)
@@ -110,20 +111,19 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
         if options.verbose {
           print("install: link \(from_name) -> \(to_name)")
         }
-        ret = renamePath(tmpl, to: to_name)
+      defer { try? unlinkPath(tmpl) }
+
+      try renamePath(tmpl, to: to_name)
         /*
          * If rename has posix semantics, then the temporary
          * file may still exist when from_name and to_name point
          * to the same file, so unlink it unconditionally.
          */
-        try? unlinkPath(tmpl)
-      }
-      return ret
     } else {
       if options.verbose {
         print("install: link \(from_name) -> \(to_name)")
       }
-      return hardLink(from_name, to: to_name)
+      try hardLink(from_name, to: to_name)
     }
   }
 
@@ -134,12 +134,13 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
   func do_symlink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws(CmdErr) {
     if let target_sb {
       guard let tmpl = try quiet_mktemp("\(to_name).inst.XXXXXX") else {
-        try quit(EX_OSERR_CODE, errnoOfLastFailure(), "\(to_name).inst.XXXXXX: mktemp")
+        try quit(EX_OSERR_CODE, POSIXErrno(Errno.lastErrnoValue), "\(to_name).inst.XXXXXX: mktemp")
       }
 
-      var e = symbolicLink(from_name, at: tmpl)
-      if e != 0 {
-        try quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(tmpl)")
+      do {
+        try symbolicLink(from_name, at: tmpl)
+      } catch {
+        try quit(EX_OSERR_CODE, POSIXErrno(error), "symlink \(from_name) -> \(tmpl)")
       }
 
       if target_sb.kind == .directory {
@@ -158,19 +159,21 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
       if options.verbose {
         print("install: symlink \(from_name) -> \(to_name)")
       }
-      e = renamePath(tmpl, to: to_name)
-      if e != 0 {
+      do {
+        try renamePath(tmpl, to: to_name)
+      } catch {
         /* Remove temporary link before exiting. */
-        _ = unlinkPath(tmpl)
-        try quit(EX_OSERR_CODE, e, "\(to_name): rename")
+        try? unlinkPath(tmpl)
+        try quit(EX_OSERR_CODE, error, "\(to_name): rename")
       }
     } else {
       if options.verbose {
         print("install: symlink \(from_name) -> \(to_name)")
       }
-      let e = symbolicLink(from_name, at: to_name)
-      if e != 0 {
-        try quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(to_name)")
+      do {
+        try symbolicLink(from_name, at: to_name)
+      } catch {
+        try quit(EX_OSERR_CODE, POSIXErrno(error), "symlink \(from_name) -> \(to_name)")
       }
     }
   }
@@ -179,48 +182,54 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
    * makelink --
    *  make a link from source to destination
    */
-  func makelink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) {
+  func makelink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws(CmdErr) {
     /* Try hard links first. */
     if !options.dolink.isDisjoint(with: [.HARD, .MIXED]) {
-      let e = do_link(from_name, to_name, target_sb)
-      if e != 0 {
-        if options.dolink.contains(.HARD) || e != EXDEV_CODE {
-          try quit(EX_OSERR_CODE, e, "link \(from_name) -> \(to_name)")
+      do {
+        try do_link(from_name, to_name, target_sb)
+        do {
+          let to_sb = try lookupNode(to_name, followLinks: true)
+          if to_sb.kind == .regular {
+            /*
+             * XXX: hard links to anything other than
+             * plain files are not metalogged
+             *
+             * XXX: use underlying perms, unless
+             * overridden on command line.
+             */
+            let omode = options.haveopt_m ? options.mode : to_sb.permissions
+            let oowner = options.haveopt_o ? options.owner : nil
+            let ogroup = options.haveopt_g ? options.group : nil
+            let offlags = options.haveopt_f ? options.fflags : nil
+            let dres = digest_file(from_name, options.digesttype)
+            metadata_log(to_name, "file", nil, nil, dres, Int(to_sb.size),
+                         mode: omode, owner: oowner, group: ogroup, fflags: offlags)
+          }
+        } catch {
+          try quit(EX_OSERR_CODE, error, "\(to_name): stat")
         }
-      } else {
-        switch lookupNode(to_name, followLinks: true) {
-          case .failed(let e):
-            try quit(EX_OSERR_CODE, e, "\(to_name): stat")
-          case .found(let to_sb):
-            if to_sb.kind == .regular {
-              /*
-               * XXX: hard links to anything other than
-               * plain files are not metalogged
-               *
-               * XXX: use underlying perms, unless
-               * overridden on command line.
-               */
-              let omode = options.haveopt_m ? options.mode : to_sb.permissions
-              let oowner = options.haveopt_o ? options.owner : nil
-              let ogroup = options.haveopt_g ? options.group : nil
-              let offlags = options.haveopt_f ? options.fflags : nil
-              let dres = digest_file(from_name, options.digesttype)
-              metadata_log(to_name, "file", nil, nil, dres, Int(to_sb.size),
-                           mode: omode, owner: oowner, group: ogroup, fflags: offlags)
-            }
+      } catch(let e as Errno) {
+        if options.dolink.contains(.HARD) || e != Errno.improperLink {
+          try quit(EX_OSERR_CODE, POSIXErrno(e), "link \(from_name) -> \(to_name)")
         }
-        return
+      } catch(let e as CmdErr) {
+        throw e
+      } catch {
+        fatalError(error.localizedDescription)
       }
     }
 
+    var src : String
+    
     /* Symbolic links. */
     if options.dolink.contains(.ABSOLUTE) {
       /* Convert source path to absolute. */
-      let r = resolvedPath(from_name)
-      guard let src = r.path else {
-        try quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
+      do {
+         src = try resolvedPath(from_name)
+      } catch {
+        try quit(EX_OSERR_CODE, error, "\(from_name): realpath")
       }
-      do_symlink(src, to_name, target_sb)
+      try do_symlink(src, to_name, target_sb)
       /* XXX: src may point outside of destdir */
       metadata_log(to_name, "link", nil, src, nil, 0)
       return
@@ -229,16 +238,17 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
     if options.dolink.contains(.RELATIVE) {
       if from_name.utf8.first != 0x2F {
         /* this is already a relative link */
-        do_symlink(from_name, to_name, target_sb)
+        try do_symlink(from_name, to_name, target_sb)
         /* XXX: from_name may point outside of destdir. */
         metadata_log(to_name, "link", nil, from_name, nil, 0)
         return
       }
 
       /* Resolve pathnames. */
-      let r = resolvedPath(from_name)
-      guard let src = r.path else {
-        try quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
+      do {
+        src = try resolvedPath(from_name)
+      } catch {
+        try quit(EX_OSERR_CODE, error, "\(from_name): realpath")
       }
 
       /*
@@ -247,11 +257,14 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
        */
       let base = baseName(to_name)
       var dst : String
+      
+      var resolved : String
       if base == to_name {
         /* destination is a file in cwd */
-        let rr = resolvedPath(".")
-        guard let resolved = rr.path else {
-          try quit(EX_OSERR_CODE, rr.error, ".: realpath")
+        do {
+          resolved = try resolvedPath(".")
+        } catch {
+          try quit(EX_OSERR_CODE, error, ".: realpath")
         }
         dst = resolved == "/" ? "/" : resolved + "/"
       } else if base == String(to_name.dropFirst()) && to_name.utf8.first == 0x2F {
@@ -260,9 +273,10 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
       } else {
         /* all other cases: safe to call dirname() */
         let dir = dirName(to_name)
-        let rr = resolvedPath(dir)
-        guard let resolved = rr.path else {
-          try quit(EX_OSERR_CODE, rr.error, "\(dir): realpath")
+        do {
+          resolved = try resolvedPath(dir)
+        } catch {
+          try quit(EX_OSERR_CODE, error, "\(dir): realpath")
         }
         dst = resolved
         if dst != "/" { dst += "/" }
@@ -286,7 +300,7 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
       let rest = Array(s[common...])
       let backtrack = d[common...].filter { $0 == 0x2F }.count
       let lnk = String(repeating: "../", count: backtrack) + String(decoding: rest, as: UTF8.self)
-      do_symlink(lnk, to_name, target_sb)
+      try do_symlink(lnk, to_name, target_sb)
       /* XXX: Link may point outside of destdir. */
       metadata_log(to_name, "link", nil, lnk, nil, 0)
       return
@@ -296,7 +310,7 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
      * If absolute or relative was not specified, try the names the
      * user provided.
      */
-    do_symlink(from_name, to_name, target_sb)
+    try do_symlink(from_name, to_name, target_sb)
     /* XXX: from_name may point outside of destdir. */
     metadata_log(to_name, "link", nil, from_name, nil, 0)
   }
@@ -311,24 +325,26 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
     var devnull = false
     var files_match = false
     var stripped = false
-    var from_fd : Int32 = -1
-    var to_fd : Int32 = -1
+    var from_fd : FileDescriptor? = nil
+    let to_fd : FileDescriptor? = nil
     var digestresult : String?
     var tempfile = ""
 
     /* If try to install NULL file to a directory, fails. */
     if flags.contains(.DIRECTORY) || from_name != "/dev/null" {
       if options.dolink.isEmpty {
-        switch lookupNode(from_name, followLinks: true) {
-          case .failed(let e):
-            try quit(EX_OSERR_CODE, e, from_name)
-          case .found(let sb):
-            if sb.kind != .regular {
-              try quit(EX_OSERR_CODE, EFTYPE_CODE, from_name)
-            }
-            from_sb = sb
+        var sb : NodeStat
+        do {
+          sb = try lookupNode(from_name, followLinks: true)
+        } catch {
+          try quit(EX_OSERR_CODE, error, from_name)
         }
+        if sb.kind != .regular {
+          try quit(EX_OSERR_CODE, POSIXErrno(Errno.badFileTypeOrFormat), from_name)
+        }
+        from_sb = sb
       }
+      
 
       /* Build the target path. */
       if flags.contains(.DIRECTORY) {
@@ -346,36 +362,41 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
       throw CmdErr(EX_USAGE_CODE, "destination cannot be an empty string")
     }
 
-    let to_lookup = lookupNode(to_name, followLinks: false)
-    var to_sb = to_lookup.stat
+    var to_sb = try? lookupNode(to_name, followLinks: false)
     let target = to_sb != nil
 
     if !options.dolink.isEmpty {
-      makelink(from_name, to_name, to_sb)
+      try makelink(from_name, to_name, to_sb)
       return
     }
 
-    if let t = to_sb, t.kind != .regular && t.kind != .symlink {
-      try quit(EX_CANTCREAT_CODE, EFTYPE_CODE, to_name)
+    if to_sb?.kind != .regular && to_sb?.kind != .symlink {
+      try quit(EX_CANTCREAT_CODE, POSIXErrno(Errno.badFileTypeOrFormat), to_name)
     }
 
     if !devnull {
-      switch openForReading(from_name) {
-        case .opened(let fd): from_fd = fd
-        case .failed(let e): try quit(EX_OSERR_CODE, e, from_name)
+      do {
+        from_fd = try openForReading(from_name) 
+      } catch {
+        try quit(EX_OSERR_CODE, POSIXErrno(error), from_name)
       }
     }
 
+    guard var to_fd, let from_fd else {
+      fatalError("impossible")
+    }
+    
     /* If we don't strip, we can compare first. */
-    if options.docompare && !options.dostrip, let t = to_sb, t.kind == .regular {
-      switch openForReading(to_name) {
-        case .opened(let fd): to_fd = fd
-        case .failed(let e): try quit(EX_OSERR_CODE, e, to_name)
+    if let to_sb, options.docompare && !options.dostrip, to_sb.kind == .regular {
+      do {
+        to_fd = try openForReading(to_name) 
+      } catch {
+        try quit(EX_OSERR_CODE, POSIXErrno(error), to_name)
       }
       if devnull {
-        files_match = t.size == 0
+        files_match = to_sb.size == 0
       } else {
-        let (differs, dres) = compare(from_fd, from_name, Int(from_sb!.size), to_fd, to_name, Int(t.size), digestresult)
+        let (differs, dres) = compare(from_fd, from_name, Int(from_sb!.size), to_fd, to_name, Int(to_sb.size), digestresult)
         files_match = !differs
         digestresult = dres
       }
@@ -387,13 +408,11 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
     }
 
     var copiedDirectly = false
+    var skip = false
     if !files_match {
-      let (r, tmp) = create_tempfile(to_name)
-      tempfile = tmp
-      switch r {
-        case .opened(let fd):
-          to_fd = fd
-        case .failed(let e):
+      do {
+        (to_fd, tempfile) = try create_tempfile(to_name)
+      } catch {
           /*
            * See rdar://138344946
            *
@@ -404,14 +423,18 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
            * EACCES instead of EPERM.  Fall back to copying directly to the
            * destination.
            */
-          if e == EPERM_CODE {
+        if error == .permissionDenied {
             warnx("sandbox detected, falling back to direct copy")
             var unlinked = !target
             if !unlinked {
-              let ue = unlinkPath(to_name)
-              unlinked = ue == 0 || ue == ENOENT_CODE
+              do {
+                try unlinkPath(to_name)
+                unlinked = true
+              } catch {
+                unlinked = error.errno == Errno.noSuchFileOrDirectory
+              }
             }
-            if unlinked, case .opened(let fd) = createNewFile(to_name, mode: options.mode) {
+          if unlinked, let fd = try? createNewFile(to_name, mode: options.mode) {
               to_fd = fd
               if options.dostrip {
                 (stripped, digestresult) = try await strip(to_name, to_fd, from_name, digestresult)
@@ -420,10 +443,10 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
                 digestresult = try copy(from_fd, from_name, to_fd, to_name, Int(from_sb?.size ?? 0))
               }
               copiedDirectly = true
-              break
+              skip = true
             }
-          }
-          try quit(EX_OSERR_CODE, e == EPERM_CODE ? EPERM_CODE : e, tempfile)
+          } 
+        if !skip { try quit(EX_OSERR_CODE, POSIXErrno(error), tempfile) }
       }
 
       if !copiedDirectly && !devnull {
@@ -447,44 +470,49 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
          * we did not strip in-place.
          */
         closeDescriptor(to_fd)
-        switch openForReading(tempfile) {
-          case .opened(let fd): to_fd = fd
-          case .failed(let e): quit(EX_OSERR_CODE, e, "stripping \(to_name)")
+        do {
+          to_fd = try openForReading(tempfile)
+        } catch {
+          try quit(EX_OSERR_CODE, POSIXErrno(error), "stripping \(to_name)")
         }
       }
 
       /*
        * Compare the stripped temp file with the target.
        */
-      if options.docompare && options.dostrip, let t = to_sb, t.kind == .regular {
+      if let to_sb, options.docompare && options.dostrip, to_sb.kind == .regular {
         let temp_fd = to_fd
 
         /* Re-open to_fd using the real target name. */
-        switch openForReading(to_name) {
-          case .opened(let fd): to_fd = fd
-          case .failed(let e): quit(EX_OSERR_CODE, e, to_name)
+ //       var to_fd : FileDescriptor
+        do {
+          to_fd = try openForReading(to_name)
+        } catch {
+          try quit(EX_OSERR_CODE, POSIXErrno(error), to_name)
         }
-        switch lookupDescriptor(temp_fd) {
-          case .failed(let e):
-            try? unlinkPath(tempfile)
-            try quit(EX_OSERR_CODE, e, tempfile)
-          case .found(let temp_sb):
-            let (differs, dres) = compare(temp_fd, tempfile, Int(temp_sb.size), to_fd, to_name, Int(t.size), digestresult)
+       
+        var temp_sb : NodeStat
+        do {
+          temp_sb = try lookupDescriptor(temp_fd)
+        } catch {
+          try? unlinkPath(tempfile)
+          try quit(EX_OSERR_CODE, error, tempfile)
+        }
+            let (differs, dres) = compare(temp_fd, tempfile, Int(temp_sb.size), to_fd, to_name, Int(to_sb.size), digestresult)
             digestresult = dres
-            if !differs {
-              /*
-               * If target has more than one link we need to
-               * replace it in order to snap the extra links.
-               * Need to preserve target file times, though.
-               */
-              if t.linkCount != 1 {
-                try? setTimes(tempfile, accessed: t.accessed, modified: t.modified)
-              } else {
-                files_match = true
-                try? unlinkPath(tempfile)
-              }
-              closeDescriptor(temp_fd)
-            }
+        if !differs {
+          /*
+           * If target has more than one link we need to
+           * replace it in order to snap the extra links.
+           * Need to preserve target file times, though.
+           */
+          if to_sb.linkCount != 1 {
+            try? setTimes(tempfile, accessed: to_sb.accessed, modified: to_sb.modified)
+          } else {
+            files_match = true
+            try? unlinkPath(tempfile)
+          }
+          closeDescriptor(temp_fd)
         }
       } else if options.dostrip {
         digestresult = digest_file(tempfile, options.digesttype)
@@ -496,8 +524,8 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
        */
       if !files_match {
         /* Try to turn off the immutable bits. */
-        if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
-          try? changeFlags(to_name, flags: t.flags & ~NOCHANGEBITS)
+        if let to_sb, to_sb.flags & NOCHANGEBITS != 0 {
+          try? changeFlags(to_name, flags: to_sb.flags & ~NOCHANGEBITS)
         }
 
         if target && options.dobackup {
@@ -509,21 +537,25 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
           if options.verbose {
             print("install: \(to_name) -> \(backup)")
           }
-          var e = unlinkPath(backup)
-          if e != 0 && e != ENOENT_CODE {
-            if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
-              try? changeFlags(to_name, flags: t.flags)
+          do {
+            try unlinkPath(backup)
+          } catch {
+            if error.errno != Errno.noSuchFileOrDirectory {
+              if let to_sb, to_sb.flags & NOCHANGEBITS != 0 {
+                try? changeFlags(to_name, flags: to_sb.flags)
+              }
+              try? unlinkPath(tempfile)
+              try quit(EX_OSERR_CODE, error, "unlink: \(backup)")
             }
-            try? unlinkPath(tempfile)
-            quit(EX_OSERR_CODE, e, "unlink: \(backup)")
           }
-          e = hardLink(to_name, to: backup)
-          if e != 0 {
+          do {
+            try hardLink(to_name, to: backup)
+          } catch {
             try? unlinkPath(tempfile)
-            if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
-              try? changeFlags(to_name, flags: t.flags)
+            if let to_sb, to_sb.flags & NOCHANGEBITS != 0 {
+              try? changeFlags(to_name, flags: to_sb.flags)
             }
-            try quit(EX_OSERR_CODE, e, "link: \(to_name) to \(backup)")
+            try quit(EX_OSERR_CODE, POSIXErrno(error), "link: \(to_name) to \(backup)")
           }
         }
         if options.verbose {
@@ -538,18 +570,22 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
 
         /* Re-open to_fd so we aren't hosed by the rename(2). */
         closeDescriptor(to_fd)
-        switch openForReading(to_name) {
-          case .opened(let fd): to_fd = fd
-          case .failed(let e): quit(EX_OSERR_CODE, e, to_name)
+        
+  //      var to_fd : FileDescriptor
+        do {
+          to_fd = try openForReading(to_name)
+        } catch {
+          try quit(EX_OSERR_CODE, POSIXErrno(error), to_name)
         }
       }
     }
 
     /* in case mtime is modified */
     if !devnull, let fsb = from_sb, fsb.kind == .symlink || fsb.kind == .regular {
-      let e = copyExtendedAttributes(from: from_fd, to: to_fd)
-      if e != 0 {
-        warnc(e, "\(to_name): unable to copy extended attributes from \(from_name)")
+      do {
+        try copyExtendedAttributes(from: from_fd, to: to_fd)
+      } catch {
+        warnc(error, "\(to_name): unable to copy extended attributes from \(from_name)")
       }
     }
 
@@ -561,12 +597,11 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
       try? setTimes(to_name, accessed: tsb.accessed, modified: tsb.modified)
     }
 
-    switch lookupDescriptor(to_fd) {
-      case .failed(let e):
+    do {
+      to_sb = try lookupDescriptor(to_fd) 
+    } catch {
         try? unlinkPath(to_name)
-        quit(EX_OSERR_CODE, e, to_name)
-      case .found(let sb):
-        to_sb = sb
+        try quit(EX_OSERR_CODE, error, to_name)
     }
     let final = to_sb!
 
@@ -583,15 +618,16 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
     }
 
     if !options.dounpriv && ownerDiffers {
-      let e = changeOwner(to_fd, uid: options.uid, gid: options.gid)
-      if e != 0 {
+      do {
+        try changeOwner(to_fd, uid: options.uid, gid: options.gid)
+      } catch {
         try? unlinkPath(to_name)
-        try quit(EX_OSERR_CODE, e, "\(to_name): chown/chgrp")
+        try quit(EX_OSERR_CODE, POSIXErrno(error), "\(to_name): chown/chgrp")
       }
     }
     if options.mode != final.permissions {
       do {
-        try changeMode(to_fd, mode: options.dounpriv ? options.mode & RWX_BITS : options.mode)
+        try changeMode(to_fd, mode: options.dounpriv ? FilePermissions(rawValue: options.mode.rawValue & UInt16(RWX_BITS)) : options.mode)
       } catch {
         try? unlinkPath(to_name)
         try quit(EX_OSERR_CODE, error, "\(to_name): chmod")
@@ -608,13 +644,16 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
     if !options.dounpriv && !devnull,
        flags.contains(.SETFLAGS) || ((from_sb?.flags ?? 0) & ~NODUMPBIT) != final.flags {
       let wanted = flags.contains(.SETFLAGS) ? fset : (from_sb?.flags ?? 0) & ~NODUMPBIT
-      let e = changeFlags(to_fd, flags: wanted)
-      if e != 0 && flags.contains(.SETFLAGS) {
-        if e == ENOTSUP_CODE {
-          warnc(e, "\(to_name): chflags")
-        } else {
-          try? unlinkPath(to_name)
-          try quit(EX_OSERR_CODE, e, "\(to_name): chflags")
+      do {
+        try changeFlags(to_fd, flags: wanted)
+      } catch {
+        if flags.contains(.SETFLAGS) {
+          if error.errno == Errno.notSupported {
+            warnc(error, "\(to_name): chflags")
+          } else {
+            try? unlinkPath(to_name)
+            try quit(EX_OSERR_CODE, error, "\(to_name): chflags")
+          }
         }
       }
     }

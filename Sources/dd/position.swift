@@ -128,7 +128,7 @@ extension Copier {
        */
       if flags.contains(.C_NOERROR) {
         if !warned {
-          warnc(failure ?? .ioError, inx.displayName("stdin"))
+          gwarn("\(inx.displayName("stdin")): \((failure ?? .ioError).description)")
           warned = true
           stats.summary()
         }
@@ -147,11 +147,13 @@ extension Copier {
     if out.flags.containsAny(of: [.ISSEEK, .ISPIPE]) {
       do {
         _ = try out.fd.seek(offset: seek_offset(out), from: .current)
-      } catch {
+      } catch(let e as Errno) {
         // seeking a pipe fails, and that is the user's problem
         if !out.flags.contains(.ISPIPE) {
-          try die(error, out.displayName("stdout"))
+          try die(e, out.displayName("stdout"))
         }
+      } catch {
+        throw CmdErr(1, "\(out.displayName("stdout")): \(error.localizedDescription)")
       }
       return
     }
@@ -170,8 +172,10 @@ extension Copier {
         if n > 0 {
           continue
         }
+      } catch(let e as Errno) {
+        try die(e, out.displayName("stdout"))
       } catch {
-        try die(error, out.displayName("stdout"))
+        throw CmdErr(1, "\(out.displayName("stdout")): \(error.localizedDescription)")
       }
 
       /* If no read, then write zeros for the rest of the seek. */
@@ -183,8 +187,12 @@ extension Copier {
           if n != out.dbsz {
             throw CmdErr(1, "\(out.displayName("stdout")): write failure")
           }
+        } catch(let e as Errno) {
+          try die(e, out.displayName("stdout"))
+        } catch(let e as CmdErr) {
+          throw e
         } catch {
-          try die(error, out.displayName("stdout"))
+          fatalError("not possible")
         }
       }
       break
