@@ -112,16 +112,16 @@ let siginfo = Mutex<Bool>(false)
       let gname = String(spec[spec.index(after: colon)...])
       if !gname.isEmpty {
         options.gname = gname
-        options.gid = a_gid(gname, options.isnumeric)
+        options.gid = try a_gid(gname, options.isnumeric)
       }
-      options.uid = a_uid(String(spec[..<colon]), options.isnumeric)
+      options.uid = try a_uid(String(spec[..<colon]), options.isnumeric)
     } else {
-      options.uid = a_uid(spec, options.isnumeric)
+      options.uid = try a_uid(spec, options.isnumeric)
     }
 
     if options.Rflag {
       if (options.hflag && (options.Hflag || options.Lflag)) {
-        errx(1, "the -R\(options.Hflag ? "H" : "L") and -h options may not be specified together")
+        throw CmdErr(1, "the -R\(options.Hflag ? "H" : "L") and -h options may not be specified together")
       }
       if options.Lflag {
         options.fts = .LOGICAL
@@ -214,7 +214,7 @@ let siginfo = Mutex<Bool>(false)
         }
       } catch {
         if !options.fflag {
-          chownerr(p.path, error.code)
+          try chownerr(p.path, Errno(rawValue: error.code))
           rval = 1
         }
       }
@@ -223,40 +223,40 @@ let siginfo = Mutex<Bool>(false)
   }
 
   /// The group a name or number stands for; an empty argument leaves the group alone.
-  func a_gid(_ s : String, _ isn : Bool) -> GroupID? {
+  func a_gid(_ s : String, _ isn : Bool) throws(CmdErr) -> GroupID? {
     if s.isEmpty { return nil }   /* Argument was "uid[:.]". */
 
     if !isn, let gr = getGroupEntry(for: s) {
       return GroupID(UInt32(gr.groupId))
     }
 
-    return GroupID(id(s, "group"))
+    return try GroupID(id(s, "group"))
   }
 
   /// The user a name or number stands for; an empty argument leaves the owner alone.
-  func a_uid(_ s : String, _ isn : Bool) -> UserID? {
+  func a_uid(_ s : String, _ isn : Bool) throws(CmdErr) -> UserID? {
     if s.isEmpty { return nil }			/* Argument was "[:.]gid". */
 
     if !isn, let pw = getPasswd(for: s) {
       return UserID(UInt32(pw.userId))
     }
-    return UserID(id(s, "user"))
+    return try UserID(id(s, "user"))
   }
 
-  func id(_ name : String, _ type : String) -> UInt32 {
+  func id(_ name : String, _ type : String) throws(CmdErr) -> UInt32 {
     let UID_MAX = 2147483647  /* max value for a uid_t (2^31-2) */
     if let val = Int(name), val >= 0, val <= UID_MAX {
       return UInt32(val)
     }
-    errx(1, "\(name): illegal \(type) name")
+    throw CmdErr(1, "\(name): illegal \(type) name")
   }
 
   /// Reports the failure of a change of owner or group.
-  func chownerr(_ file : String, _ code : Int32) {
+  func chownerr(_ file : String, _ code : Errno) throws(CmdErr) {
     let euid = UserID.effective.rawValue
 
     /* Check for chown without being root. */
-    if code != Errno.notPermitted.rawValue || (options.uid != nil && euid != 0) {
+    if code != Errno.notPermitted || (options.uid != nil && euid != 0) {
       warnc(code, file)
       return
     }

@@ -261,7 +261,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
           fallthrough
         case "l", "r", "s", "x":
           if let f = options.fmtchar {
-            errx(1, "can't use format '\(f)' with '\(k)'")
+            throw CmdErr(1, "can't use format '\(f)' with '\(k)'")
           }
           options.fmtchar = k
         case "t":
@@ -285,7 +285,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
     }
 
     if (options.lsF && options.fmtchar != "l") {
-      errx(1, "can't use format '\(options.fmtchar ?? "?")' with -F")
+      throw CmdErr(1, "can't use format '\(options.fmtchar ?? "?")' with -F")
     }
 
     switch options.fmtchar {
@@ -322,17 +322,27 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
       let file = "(stdin)"
       do {
         let st = try FileDescriptor.standardInput.stat()
-        output(st, file, options.statfmt ?? "", fn, options.nonl)
+        try output(st, file, options.statfmt ?? "", fn, options.nonl)
+      } catch(let e as Errno) {
+        errs = 1
+        if !options.quiet {
+          warnc(e, "\(file): stat")
+        }
+      } catch(let e as POSIXErrno) {
+        errs = 1
+        if !options.quiet {
+          warnc(e, "\(file): stat")
+        }
       } catch {
         errs = 1
         if !options.quiet {
-          warnc(error.rawValue, "\(file): stat")
+          warnc(.ioError, "\(file): stat")
         }
       }
     } else {
       for file in options.args {
         let path = FilePath(file)
-        do throws(Errno) {
+        do {
           let st : Stat
           if options.usestat {
             /*
@@ -349,12 +359,16 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
           } else {
             st = try path.stat(followTargetSymlink: false)
           }
-          output(st, file, options.statfmt ?? "", fn, options.nonl)
-        } catch {
+          try output(st, file, options.statfmt ?? "", fn, options.nonl)
+        } catch(let e as Errno) {
           errs = 1
           if !options.quiet {
-            warnc(error.rawValue, "\(file): stat")
+            warnc(e, "\(file): stat")
           }
+        } catch(let e as CmdErr) {
+          throw e
+        } catch {
+          fatalError("not possible")
         }
         fn += 1
       }
@@ -367,10 +381,10 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
   /*
    * fflagstostr() wrapper that leaks only once
    */
-  func xfflagstostr(_ fflags : FileFlags) -> String {
+  func xfflagstostr(_ fflags : FileFlags) throws(CmdErr) -> String {
     let str = CMigration.fflagstostr(fflags)
     if (str == nil) {
-      err(1, "fflagstostr")
+      throw CmdErr(1, "fflagstostr")
     }
     return str!
   }
@@ -378,7 +392,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
 
 
   /// Parses a format string.
-  func output(_ st : Stat, _ file : String?, _ statfmtx : String, _ fn : Int, _ nonl : Bool) {
+  func output(_ st : Stat, _ file : String?, _ statfmtx : String, _ fn : Int, _ nonl : Bool) throws(CmdErr) {
     //	int flags, size, prec, ofmt, hilo, what;
     //	char buf[PATH_MAX + 4 + 1];
     //	const char *subfmt;
@@ -526,10 +540,10 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
 
       guard let what = WhatToShow(rawValue: subfmt) else {
         // FIXME: take a substring of statfmt up to the point where the error is occuring
-        errx(1, "\(tf): bad format")
+        throw CmdErr(1, "\(tf): bad format")
       }
 
-      let buf = format1(st, file, tf, flags, size, prec, ofmt, hilo, what)
+      let buf = try format1(st, file, tf, flags, size, prec, ofmt, hilo, what)
 
       print(buf, terminator: "")
       nl = false
@@ -545,7 +559,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
    */
   func format1(_ st : Stat, _ file : String?, _ fmt : String,
   _ flags : FlagFlags, _ sizex : Int, _ precx : Int, _ ofmtx : FormatFlags,
-  _ hilox : Piece, _ what : WhatToShow) -> String
+  _ hilox : Piece, _ what : WhatToShow) throws(CmdErr) -> String
   {
     var ofmt = ofmtx
     var hilo = hilox
@@ -723,7 +737,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
       case .st_flags:
 //        small = (sizeof(st->st_flags) == 4);
         data = Int(st.flags.rawValue)
-        sdata = xfflagstostr(st.flags)
+        sdata = try xfflagstostr(st.flags)
         if sdata == nil || sdata!.isEmpty  {
           sdata = "-"
         }
@@ -826,15 +840,15 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
         }
       case .sizerdev:
         if st.type == .characterSpecial || st.type == .blockSpecial {
-          let majdev = format1(st, file, fmt, flags, size, prec, ofmt, .high, .st_rdev)
-          let mindev = format1(st, file, fmt, flags, size, prec, ofmt, .low, .st_rdev)
+          let majdev = try format1(st, file, fmt, flags, size, prec, ofmt, .high, .st_rdev)
+          let mindev = try format1(st, file, fmt, flags, size, prec, ofmt, .low, .st_rdev)
           return "\(majdev),\(mindev)"
         }
         else {
-          return format1(st, file, fmt, flags, size, prec, ofmt, .unspecified, .st_size)
+          return try format1(st, file, fmt, flags, size, prec, ofmt, .unspecified, .st_size)
         }
 //      default:
-//        errx(1, "\(fmt): bad format")
+//        throw CmdErr(1, "\(fmt): bad format")
     }
 
     /*
@@ -842,7 +856,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
      * format was selected that is not supported, that's an error.
      */
     if hilo != .unspecified || ofmt.isDisjoint(with: formats) {
-      errx(1, "\(fmt): bad format")
+      throw CmdErr(1, "\(fmt): bad format")
     }
 
     /*
@@ -953,7 +967,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
      */
     if (ofmt == .STRING) {
       if (sdata == nil) {
-        errx(1, "\(fmt): bad format")
+        throw CmdErr(1, "\(fmt): bad format")
       }
       lfmt.append("s")
       return lfmt.cFormat(sdata!)

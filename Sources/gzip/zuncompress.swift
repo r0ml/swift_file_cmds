@@ -50,7 +50,7 @@ final class s_zstate {
   let fp : FileDescriptor			/* where the compressed data comes from */
 
   /// The error code, if it stopped on a bad stream or an error reading it (what `ferror` would have said).
-  var error : Int32 = 0
+  var error : Errno = Errno(rawValue: 0)
 
   var total_compressed_bytes : UInt = 0
   var compressed_pre : [UInt8] = []	/* what was read already */
@@ -109,7 +109,7 @@ final class s_zstate {
       var more = [UInt8](repeating: 0, count: count - result.count)
       let n = gzip.read_retry(fp.rawValue, &more, more.count)
       if n < 0 {
-        error = lastError()
+        error = Errno.lastErrnoValue
       } else {
         result += more.prefix(n)
       }
@@ -138,9 +138,9 @@ final class s_zstate {
 
     /* Check the magic number */
     let header = fetch(3)
-    if error == 0 {
+    if error.rawValue == 0 {
       if header.count != 3 || Array(header.prefix(2)) != magic_header {
-        error = EFTYPE_CODE
+        error = Errno.badFileTypeOrFormat
       } else {
         total_compressed_bytes = 0
         maxbits = Int(header[2])	/* Set -b from file. */
@@ -148,12 +148,12 @@ final class s_zstate {
         maxbits &= BIT_MASK
         maxmaxcode = 1 << maxbits
         if maxbits > Self.BITS || maxbits < 12 {
-          error = EFTYPE_CODE
+          error = .badFileTypeOrFormat
         }
       }
     }
 
-    if error == 0 {
+    if error.rawValue == 0 {
       /* As above, initialize the first 256 entries in the table. */
       n_bits = INIT_BITS
       maxcode = MAXCODE(n_bits)
@@ -167,7 +167,7 @@ final class s_zstate {
       var finchar : UInt8 = 0
       var stack = [UInt8]()
 
-      while error == 0, var code = getcode(), code > -1 {
+      while error.rawValue == 0, var code = getcode(), code > -1 {
         if code == CLEAR && block_compress {
           for c in 0..<256 {
             prefixOf[c] = 0
@@ -183,7 +183,7 @@ final class s_zstate {
         if code >= free_ent {
           if code > free_ent || oldcode == -1 {
             /* Bad stream. */
-            error = EFTYPE_CODE
+            error = .badFileTypeOrFormat
             break
           }
           stack.append(finchar)

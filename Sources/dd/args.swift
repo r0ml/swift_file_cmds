@@ -66,30 +66,30 @@ struct DDOptions {
   // MARK: parsing
 
   /// Parses the JCL syntax of dd.  Problems are reported (and the program ends) as dd always did.
-  static func parse(_ arguments : [String]) -> DDOptions {
+  static func parse(_ arguments : [String]) throws(CmdErr) -> DDOptions {
     var o = DDOptions()
     var args = arguments
     if args.first == "--" { args.removeFirst() } // skip delimiter before operands
 
     for operand in args {
       guard let eq = operand.firstIndex(of: "=") else {
-        errx(1, "unknown operand \(operand)")
+        throw CmdErr(1, "unknown operand \(operand)")
       }
       o.oper = String(operand[..<eq])
       let value = String(operand[operand.index(after: eq)...])
       if value.isEmpty {
-        errx(1, "no value specified for \(o.oper)")
+        throw CmdErr(1, "no value specified for \(o.oper)")
       }
       guard let (set, noset) = flagsFor(o.oper) else {
-        errx(1, "unknown operand \(o.oper)")
+        throw CmdErr(1, "unknown operand \(o.oper)")
       }
       if o.ddflags.containsAny(of: noset) {
-        errx(1, "\(o.oper): illegal argument combination or already set")
+        throw CmdErr(1, "\(o.oper): illegal argument combination or already set")
       }
       o.ddflags.insert(set)
-      o.apply(value)
+      try o.apply(value)
     }
-    o.finish()
+    try o.finish()
     return o
   }
 
@@ -117,55 +117,55 @@ struct DDOptions {
   }
 
   /// Carries out the operand named by `oper`.
-  private mutating func apply(_ arg : String) {
+  private mutating func apply(_ arg : String) throws(CmdErr) {
     switch oper {
       case "bs":
-        let res = blockSize(arg)
+        let res = try blockSize(arg)
         ibs = res
         obs = res
       case "cbs":
-        cbsz = blockSize(arg)
-      case "conv": convert(arg)
+        cbsz = try blockSize(arg)
+      case "conv": try convert(arg)
       case "count":
-        let res = getNum(arg)
+        let res = try getNum(arg)
         if res == UInt.max {
-          errx(1, "\(oper): Result too large")
+          throw CmdErr(1, "\(oper): Result too large")
         }
         copyLimit = res
       case "files":
-        files = getNum(arg)
+        files = try getNum(arg)
         if files < 1 {
-          errx(1, "files must be between 1 and \(UInt.max)")
+          throw CmdErr(1, "files must be between 1 and \(UInt.max)")
         }
       case "fillchar":
         guard arg.utf8.count == 1, let c = arg.utf8.first else {
-          errx(1, "need exactly one fill char")
+          throw CmdErr(1, "need exactly one fill char")
         }
         fillChar = c
       case "ibs":
-        if !ddflags.contains(.C_BS) { ibs = blockSize(arg) }
+        if !ddflags.contains(.C_BS) { ibs = try blockSize(arg) }
       case "if": inName = arg
-      case "iflag": inputFlags(arg)
-      case "iseek", "skip": inOffset = Int(getOffset(arg))
+      case "iflag": try inputFlags(arg)
+      case "iseek", "skip": inOffset = try Int(getOffset(arg))
       case "obs":
-        if !ddflags.contains(.C_BS) { obs = blockSize(arg) }
+        if !ddflags.contains(.C_BS) { obs = try blockSize(arg) }
       case "of": outName = arg
-      case "oflag": outputFlags(arg)
-      case "oseek", "seek": outOffset = Int(getOffset(arg))
-      case "speed": speed = getNum(arg)
+      case "oflag": try outputFlags(arg)
+      case "oseek", "seek": outOffset = try Int(getOffset(arg))
+      case "speed": speed = try getNum(arg)
       case "status":
         switch arg {
           case "none": ddflags.insert(.C_NOINFO)
           case "noxfer": ddflags.insert(.C_NOXFER)
           case "progress": ddflags.insert(.C_PROGRESS)
-          default: errx(1, "unknown status \(arg)")
+          default: throw CmdErr(1, "unknown status \(arg)")
         }
       default: break
     }
   }
 
   /// The final sanity checks.
-  private mutating func finish() {
+  private mutating func finish() throws(CmdErr) {
     if ddflags.contains(.C_BS) {
       /*
        * Bs is turned off by any conversion -- we assume the user
@@ -178,7 +178,7 @@ struct DDOptions {
 
       /* Bs supersedes ibs and obs. */
       if ddflags.contains(.C_BS) && ddflags.containsAny(of: [.C_IBS, .C_OBS]) {
-        warnx("bs supersedes ibs and obs")
+        gwarnx("bs supersedes ibs and obs")
       }
     }
 
@@ -188,10 +188,10 @@ struct DDOptions {
      */
     if ddflags.containsAny(of: [.C_BLOCK, .C_UNBLOCK]) {
       if !ddflags.contains(.C_CBS) {
-        errx(1, "record operations require cbs")
+        throw CmdErr(1, "record operations require cbs")
       }
       if cbsz == 0 {
-        errx(1, "cbs cannot be zero")
+        throw CmdErr(1, "cbs cannot be zero")
       }
       function = ddflags.contains(.C_BLOCK) ? .block : .unblock
     } else if ddflags.contains(.C_CBS) {
@@ -204,7 +204,7 @@ struct DDOptions {
           function = .block
         }
       } else {
-        errx(1, "cbs meaningless if not doing record operations")
+        throw CmdErr(1, "cbs meaningless if not doing record operations")
       }
     } else {
       function = .def
@@ -218,41 +218,41 @@ struct DDOptions {
   }
 
   /// A block size: between 1 and the largest signed integer.
-  private func blockSize(_ arg : String) -> Int {
-    let res = getNum(arg)
+  private func blockSize(_ arg : String) throws(CmdErr) -> Int {
+    let res = try getNum(arg)
     if res < 1 || res > UInt(Int.max) {
-      errx(1, "\(oper) must be between 1 and \(Int.max)")
+      throw CmdErr(1, "\(oper) must be between 1 and \(Int.max)")
     }
     return Int(res)
   }
 
-  private mutating func inputFlags(_ arg : String) {
+  private mutating func inputFlags(_ arg : String) throws(CmdErr) {
     for name in names(arg) {
       let set : DDFlags
       let noset : DDFlags
       switch name {
         case "direct": (set, noset) = ([.C_IDIRECT], [])
         case "fullblock": (set, noset) = ([.C_IFULLBLOCK], [.C_SYNC])
-        default: errx(1, "unknown iflag \(name)")
+        default: throw CmdErr(1, "unknown iflag \(name)")
       }
       if ddflags.containsAny(of: noset) {
-        errx(1, "\(name): illegal conversion combination")
+        throw CmdErr(1, "\(name): illegal conversion combination")
       }
       ddflags.insert(set)
     }
   }
 
-  private mutating func outputFlags(_ arg : String) {
+  private mutating func outputFlags(_ arg : String) throws(CmdErr) {
     for name in names(arg) {
       switch name {
         case "direct": ddflags.insert(.C_ODIRECT)
         case "fsync", "sync": ddflags.insert(.C_OFSYNC)
-        default: errx(1, "unknown open flag \(name)")
+        default: throw CmdErr(1, "unknown open flag \(name)")
       }
     }
   }
 
-  private mutating func convert(_ arg : String) {
+  private mutating func convert(_ arg : String) throws(CmdErr) {
     for name in names(arg) {
       let set : DDFlags
       let noset : DDFlags
@@ -279,10 +279,10 @@ struct DDOptions {
         case "sync": (set, noset) = ([.C_SYNC], [.C_IFULLBLOCK])
         case "ucase": (set, noset) = ([.C_UCASE], [.C_LCASE])
         case "unblock": (set, noset) = ([.C_UNBLOCK], [.C_BLOCK])
-        default: errx(1, "unknown conversion \(name)")
+        default: throw CmdErr(1, "unknown conversion \(name)")
       }
       if ddflags.containsAny(of: noset) {
-        errx(1, "\(name): illegal conversion combination")
+        throw CmdErr(1, "\(name): illegal conversion combination")
       }
       ddflags.insert(set)
       if let table {
@@ -354,12 +354,12 @@ struct DDOptions {
    *	   separated by 'x' or 'X' (also '*' for backwards compatibility),
    *	   specifying the product of the indicated values.
    */
-  private func getNum(_ val : String) -> UInt {
+  private func getNum(_ val : String) throws(CmdErr) -> UInt {
     guard let n = leadingNumber(Substring(val)) else {
-      errx(1, "\(oper): invalid numeric value")
+      throw CmdErr(1, "\(oper): invalid numeric value")
     }
     if n.overflow {
-      errx(1, "\(oper): Result too large")
+      throw CmdErr(1, "\(oper): Result too large")
     }
     // as strtoumax, a minus sign wraps around
     var num = n.negative ? 0 &- n.magnitude : n.magnitude
@@ -368,7 +368,7 @@ struct DDOptions {
     let mult = multiplier(rest.first)
     if mult != 0 {
       let (p, o) = num.multipliedReportingOverflow(by: mult)
-      if o { errx(1, "\(oper): Result too large") }
+      if o { throw CmdErr(1, "\(oper): Result too large") }
       num = p
       rest = rest.dropFirst()
     }
@@ -377,27 +377,27 @@ struct DDOptions {
       case nil:
         break
       case "*", "X", "x":     // Backward compatible.
-        let m = getNum(String(rest.dropFirst()))
+        let m = try getNum(String(rest.dropFirst()))
         let (p, o) = num.multipliedReportingOverflow(by: m)
-        if o { errx(1, "\(oper): Result too large") }
+        if o { throw CmdErr(1, "\(oper): Result too large") }
         num = p
       default:
-        errx(1, "\(oper): illegal numeric value")
+        throw CmdErr(1, "\(oper): illegal numeric value")
     }
     return num
   }
 
   /// Convert an expression of the same forms to an off_t.  This is the same as ``getNum``, but it uses signed numbers.
-  private func getOffset(_ val : String) -> Int64 {
+  private func getOffset(_ val : String) throws(CmdErr) -> Int64 {
     guard let n = leadingNumber(Substring(val)) else {
-      errx(1, "\(oper): invalid numeric value")
+      throw CmdErr(1, "\(oper): invalid numeric value")
     }
     var num : Int64
     if n.negative {
-      if n.overflow || n.magnitude > UInt(Int64.max) + 1 { errx(1, "\(oper): Result too large") }
+      if n.overflow || n.magnitude > UInt(Int64.max) + 1 { throw CmdErr(1, "\(oper): Result too large") }
       num = n.magnitude == UInt(Int64.max) + 1 ? Int64.min : -Int64(n.magnitude)
     } else {
-      if n.overflow || n.magnitude > UInt(Int64.max) { errx(1, "\(oper): Result too large") }
+      if n.overflow || n.magnitude > UInt(Int64.max) { throw CmdErr(1, "\(oper): Result too large") }
       num = Int64(n.magnitude)
     }
     var rest = n.rest
@@ -405,7 +405,7 @@ struct DDOptions {
     let mult = multiplier(rest.first)
     if mult != 0 {
       let (p, o) = num.multipliedReportingOverflow(by: Int64(mult))
-      if o { errx(1, "\(oper): Result too large") }
+      if o { throw CmdErr(1, "\(oper): Result too large") }
       num = p
       rest = rest.dropFirst()
     }
@@ -414,12 +414,12 @@ struct DDOptions {
       case nil:
         break
       case "*", "X", "x":     // Backward compatible.
-        let m = getOffset(String(rest.dropFirst()))
+        let m = try getOffset(String(rest.dropFirst()))
         let (p, o) = num.multipliedReportingOverflow(by: m)
-        if o { errx(1, "\(oper): Result too large") }
+        if o { throw CmdErr(1, "\(oper): Result too large") }
         num = p
       default:
-        errx(1, "\(oper): illegal numeric value")
+        throw CmdErr(1, "\(oper): illegal numeric value")
     }
     return num
   }

@@ -66,8 +66,8 @@ extension xinstall {
       var buf1 = [UInt8](repeating: 0, count: bufsize)
       var buf2 = [UInt8](repeating: 0, count: bufsize)
 
-      _ = rewindDescriptor(from_fd)
-      _ = rewindDescriptor(to_fd)
+      try? rewindDescriptor(from_fd)
+      try? rewindDescriptor(to_fd)
       while !rv {
         let n1 = readDescriptor(from_fd, into: &buf1)
         if n1 == 0 {
@@ -85,8 +85,8 @@ extension xinstall {
           rv = true    /* read failure */
         }
       }
-      _ = rewindDescriptor(from_fd)
-      _ = rewindDescriptor(to_fd)
+      try? rewindDescriptor(from_fd)
+      try? rewindDescriptor(to_fd)
     } else {
       rv = true    /* don't bother in this case */
     }
@@ -113,12 +113,18 @@ extension xinstall {
    * copy --
    *  copy from one file to another
    */
-  func copy(_ from_fd : Int32, _ from_name : String, _ to_fd : Int32, _ to_name : String, _ size : Int) -> String? {
+  func copy(_ from_fd : Int32, _ from_name : String, _ to_fd : Int32, _ to_name : String, _ size : Int) throws(CmdErr) -> String? {
     /* Rewind file descriptors. */
-    var e = rewindDescriptor(from_fd)
-    if e != 0 { quit(EX_OSERR_CODE, e, "lseek: \(from_name)") }
-    e = rewindDescriptor(to_fd)
-    if e != 0 { quit(EX_OSERR_CODE, e, "lseek: \(to_name)") }
+    do {
+      try rewindDescriptor(from_fd)
+    } catch {
+      try quit(EX_OSERR_CODE, POSIXErrno(error), "lseek: \(from_name)") 
+    }
+    do {
+      try rewindDescriptor(to_fd) 
+    } catch {
+      try quit(EX_OSERR_CODE, POSIXErrno(error), "lseek: \(to_name)") 
+    }
 
     var digestor = makeDigestor()
     var copiedAll = false
@@ -129,7 +135,7 @@ extension xinstall {
       if e == 0 {
         copiedAll = true
       } else if e != ENOTSUP_CODE {
-        _ = unlinkPath(to_name)
+        try? unlinkPath(to_name)
         quit(EX_OSERR_CODE, e, to_name)
       }
       /* Fall back */
@@ -144,26 +150,28 @@ extension xinstall {
         if nr <= 0 { break }
         let nw = writeDescriptor(to_fd, from: buf, count: nr)
         if nw != nr {
-          _ = unlinkPath(to_name)
+          try? unlinkPath(to_name)
           if nw >= 0 {
-            errx(EX_OSERR_CODE, "short write to \(to_name): \(nw) bytes written, \(size) bytes asked to write")
+            throw CmdErr(EX_OSERR_CODE, "short write to \(to_name): \(nw) bytes written, \(size) bytes asked to write")
           } else {
-            quit(EX_OSERR_CODE, Int32(-nw), to_name)
+            let ee = Errno(rawValue: Int32(-nw))
+            try quit(EX_OSERR_CODE, POSIXErrno(ee), to_name)
           }
         }
         digestor?.update(buf[0..<nr])
       }
       if nr != 0 {
-        _ = unlinkPath(to_name)
-        quit(EX_OSERR_CODE, Int32(-nr), from_name)
+        try? unlinkPath(to_name)
+        try quit(EX_OSERR_CODE, POSIXErrno(Errno(rawValue: Int32(-nr))), from_name)
       }
     }
 
     if options.safecopy {
-      let se = syncDescriptor(to_fd)
-      if se != 0 {
-        _ = unlinkPath(to_name)
-        quit(EX_OSERR_CODE, se, "fsync failed for \(to_name)")
+      do {
+        try syncDescriptor(to_fd)
+      } catch {
+        try? unlinkPath(to_name)
+        try quit(EX_OSERR_CODE, POSIXErrno(error), "fsync failed for \(to_name)")
       }
     }
     if var d = digestor {
@@ -179,9 +187,9 @@ extension xinstall {
    *  to run "strip -o to_name from_name" and return false on failure.
    *  Return true on success, with the digest of to_name.
    */
-  func strip(_ to_name : String, _ to_fd : Int32, _ from_name : String?, _ existing : String?) async -> (Bool, String?) {
+  func strip(_ to_name : String, _ to_fd : Int32, _ from_name : String?, _ existing : String?) async throws(CmdErr) -> (Bool, String?) {
     let stripbin = Environment["STRIPBIN"] ?? "strip"
-
+    
     var args : [String]
     if let from_name {
       /* Prepend './' if from_name begins with '-' */
@@ -189,35 +197,38 @@ extension xinstall {
     } else {
       args = [to_name]
     }
-
+    
     guard let program = findExecutable(stripbin) else {
-      _ = unlinkPath(to_name)
-      quit(EX_OSERR_CODE, ENOENT_CODE, "spawn \(stripbin)")
+      try? unlinkPath(to_name)
+      try quit(EX_OSERR_CODE, POSIXErrno(Errno.noSuchFileOrDirectory), "spawn \(stripbin)")
     }
-
+    
     let status : Int
     do {
       let p = try await DarwinProcess().run(program, args: args,
                                             output: (FileDescriptor.standardOutput, FileDescriptor.standardError))
       status = Int(p.code)
     } catch {
-      let ec = (error as? POSIXErrno)?.code ?? EIO_CODE
-      _ = unlinkPath(to_name)
-      quit(ec == EAGAIN_CODE || ec == EPROCLIM_CODE || ec == ENOMEM_CODE ? EX_TEMPFAIL_CODE : EX_OSERR_CODE, ec, "spawn \(stripbin)")
+      let ec = (error as? POSIXErrno)?.errno ?? .ioError
+      try? unlinkPath(to_name)
+      try quit(ec == Errno.resourceTemporarilyUnavailable
+               || ec == .tooManyProcesses
+               || ec == .noMemory ? EX_TEMPFAIL_CODE : EX_OSERR_CODE, POSIXErrno(ec), "spawn \(stripbin)")
     }
 
     if status != 0 {
       if from_name != nil {
         return (false, existing)
       }
-      _ = unlinkPath(to_name)
-      errx(EX_SOFTWARE_CODE, "strip command \(stripbin) failed on \(to_name)")
+      try? unlinkPath(to_name)
+      throw CmdErr(EX_SOFTWARE_CODE, "strip command \(stripbin) failed on \(to_name)")
     }
     if from_name != nil && options.safecopy {
-      let e = syncDescriptor(to_fd)
-      if e != 0 {
-        _ = unlinkPath(to_name)
-        quit(EX_OSERR_CODE, e, "fsync failed for \(to_name)")
+      do {
+        try syncDescriptor(to_fd)
+      } catch {
+        try? unlinkPath(to_name)
+        try quit(EX_OSERR_CODE, POSIXErrno(error), "fsync failed for \(to_name)")
       }
     }
     return (true, digest_file(to_name, options.digesttype))
@@ -227,7 +238,7 @@ extension xinstall {
    * install_dir --
    *  build directory hierarchy
    */
-  func install_dir(_ path : String) {
+  func install_dir(_ path : String) throws(CmdErr) {
     let b = Array(path.utf8)
     var p = 0
     while true {
@@ -235,26 +246,31 @@ extension xinstall {
         let prefix = String(decoding: b[0..<p], as: UTF8.self)
         var tried_mkdir = false
         again: while true {
-          switch lookupNode(prefix, followLinks: true) {
-            case .failed(let e):
-              if e != ENOENT_CODE || tried_mkdir {
-                quit(EX_OSERR_CODE, e, "stat \(prefix)")
+          do {
+            let sb = try lookupNode(prefix, followLinks: true) 
+            if sb.kind != .directory {
+              throw CmdErr(EX_OSERR_CODE, "\(prefix) exists but is not a directory")
+            }
+          } catch(let error as POSIXErrno) {
+            if error.errno != Errno.noSuchFileOrDirectory || tried_mkdir {
+                try quit(EX_OSERR_CODE, error, "stat \(prefix)")
               }
-              let me = makeDirectory(prefix, mode: 0o755)
-              if me != 0 {
+              do {
+                try makeDirectory(prefix, mode: 0o755)
+              } catch {
                 tried_mkdir = true
-                if me == EEXIST_CODE {
+                if error.errno == Errno.fileExists {
                   continue again
                 }
-                quit(EX_OSERR_CODE, me, "mkdir \(prefix)")
+                try quit(EX_OSERR_CODE, error, "mkdir \(prefix)")
               }
               if options.verbose {
                 print("install: mkdir \(prefix)")
               }
-            case .found(let sb):
-              if sb.kind != .directory {
-                errx(EX_OSERR_CODE, "\(prefix) exists but is not a directory")
-              }
+          } catch(let e as CmdErr) {
+            throw e
+          } catch {
+            fatalError("not possible")
           }
           break
         }
@@ -265,15 +281,17 @@ extension xinstall {
 
     if !options.dounpriv {
       if options.gid != NO_ID || options.uid != NO_ID {
-        let e = changeOwner(path, uid: options.uid, gid: options.gid)
-        if e != 0 {
-          warnc(e, "chown \(options.uid):\(options.gid) \(path)")
+        do {
+          try changeOwner(path, uid: options.uid, gid: options.gid)
+        } catch {
+          warnc(error, "chown \(options.uid):\(options.gid) \(path)")
         }
       }
       /* XXXBED: should we do the chmod in the dounpriv case? */
-      let e = changeMode(path, mode: options.mode)
-      if e != 0 {
-        warnc(e, "chmod \(String(options.mode, radix: 8)) \(path)")
+      do {
+        try changeMode(path, mode: options.mode)
+      } catch {
+        warnc(error, "chmod \(String(options.mode, radix: 8)) \(path)")
       }
     }
     metadata_log(path, "dir", nil, nil, nil, 0)
@@ -299,9 +317,10 @@ extension xinstall {
     let fflags = isOverride ? overrideFflags : options.fflags
 
     /* Lock log file. */
-    let le = lockDescriptor(fd, unlock: false)
-    if le != 0 {
-      warnc(le, "can't lock \(options.metafile ?? "")")
+    do {
+      try lockDescriptor(fd, unlock: false)
+    } catch {
+      warnc(error, "can't lock \(options.metafile ?? "")")
       return
     }
 
@@ -339,9 +358,10 @@ extension xinstall {
     writeText(line + "\n", to: fd)
 
     /* Unlock log file. */
-    let ue = lockDescriptor(fd, unlock: true)
-    if ue != 0 {
-      warnc(ue, "can't unlock \(options.metafile ?? "")")
+    do {
+      try lockDescriptor(fd, unlock: true)
+    } catch {
+      warnc(error, "can't unlock \(options.metafile ?? "")")
     }
   }
 }

@@ -172,7 +172,7 @@ let BACKUP_SUFFIX = ".old"
                 options.dolink.remove(.ABSOLUTE)
                 options.dolink.insert(.RELATIVE)
               default:
-                errx(1, "\(p): invalid link type")
+                throw CmdErr(1, "\(p): invalid link type")
             }
           }
         case "M":
@@ -180,7 +180,7 @@ let BACKUP_SUFFIX = ".old"
         case "m":
           options.haveopt_m = true
           guard (try? FileMode(parsing: v)) != nil else {
-            errx(EX_USAGE_CODE, "invalid file mode: \(v)")
+            throw CmdErr(EX_USAGE_CODE, "invalid file mode: \(v)")
           }
           modeChange = v
         case "o":
@@ -252,7 +252,7 @@ let BACKUP_SUFFIX = ".old"
         options.gid = gid
       } else {
         guard let id = parseid(g) else {
-          errx(1, "unknown group \(g)")
+          throw CmdErr(1, "unknown group \(g)")
         }
         options.gid = id
       }
@@ -265,7 +265,7 @@ let BACKUP_SUFFIX = ".old"
         options.uid = uid
       } else {
         guard let id = parseid(o) else {
-          errx(1, "unknown user \(o)")
+          throw CmdErr(1, "unknown user \(o)")
         }
         options.uid = id
       }
@@ -275,7 +275,7 @@ let BACKUP_SUFFIX = ".old"
 
     if let ff = options.fflags, !options.dounpriv {
       guard let f = strtofflags(ff) else {
-        errx(EX_USAGE_CODE, "\(ff): invalid flag")
+        throw CmdErr(EX_USAGE_CODE, "\(ff): invalid flag")
       }
       options.fset = f.0.rawValue
       options.iflags.insert(.SETFLAGS)
@@ -307,39 +307,46 @@ let BACKUP_SUFFIX = ".old"
 
     if options.dodir {
       for argv in args {
-        install_dir(argv)
+        try install_dir(argv)
       }
-      exit(EX_OK_CODE)
+      return
     }
 
     let to_name = args.last!
-    var to_sb = lookupNode(to_name, followLinks: true)
-    if let sb = to_sb.stat, sb.kind == .directory {
+    
+    var sb : NodeStat? = nil
+    var lle : POSIXErrno? = nil
+    do {
+      sb = try lookupNode(to_name, followLinks: true)
+    } catch {
+      lle = error
+    }
+    if sb?.kind == .directory {
       if options.dolink.contains(.SYMBOLIC) {
-        to_sb = lookupNode(to_name, followLinks: false)
-        guard let lsb = to_sb.stat else {
-          warnc(to_sb.failure, "\(to_name) vanished")
-          exit(EX_OSERR_CODE)
-        }
+        var lsb : NodeStat
+        do {
+          lsb = try lookupNode(to_name, followLinks: false)
+        } catch {
+          throw CmdErr(EX_OSERR_CODE, errno: error.with(reason: "\(to_name) vanished"))
+        } 
         if lsb.kind == .symlink {
           if args.count != 2 {
-            warnc(ENOTDIR_CODE, to_name)
-            exit(EX_CANTCREAT_CODE)
+            throw CmdErr(EX_CANTCREAT_CODE, errno: POSIXErrno(Errno.notDirectory, reason: to_name))
           }
-          await install(args[0], to_name, options.fset, options.iflags)
-          exit(EX_OK_CODE)
+          try await install(args[0], to_name, options.fset, options.iflags)
+          return
         }
       }
       args.removeLast()
       for argv in args {
-        await install(argv, to_name, options.fset, options.iflags.union(.DIRECTORY))
+        try await install(argv, to_name, options.fset, options.iflags.union(.DIRECTORY))
       }
-      exit(EX_OK_CODE)
+      return 
     }
 
     /* can't do file1 file2 directory/file */
     if args.count != 2 {
-      if to_sb.stat == nil {
+      if lle != nil {
         warnx("target directory `\(to_name)' does not exist")
       } else {
         warnx("target `\(to_name)' is not a directory")
@@ -347,24 +354,22 @@ let BACKUP_SUFFIX = ".old"
       quitWithUsage()
     }
 
-    if let tsb = to_sb.stat, options.dolink.isEmpty {
+    if let tsb = sb, options.dolink.isEmpty {
       let argv = args[0]
-      switch lookupNode(argv, followLinks: true) {
-        case .failed(let e):
-          warnc(e, argv)
-          exit(EX_OSERR_CODE)
-        case .found(let from_sb):
-          if tsb.kind != .regular {
-            warnc(EFTYPE_CODE, to_name)
-            exit(EX_OSERR_CODE)
-          }
-          if tsb.device == from_sb.device && tsb.inode == from_sb.inode {
-            errx(EX_USAGE_CODE, "\(argv) and \(to_name) are the same file")
-          }
+      var from_sb : NodeStat? = nil
+      do {
+        from_sb = try lookupNode(argv, followLinks: true)
+      } catch {
+        throw CmdErr(EX_OSERR_CODE, errno: error.with(reason: argv))
       }
+        if tsb.kind != .regular {
+          throw CmdErr(EX_OSERR_CODE, errno: POSIXErrno(Errno.badFileTypeOrFormat, reason: to_name))
+        }
+        if tsb.device == from_sb?.device && tsb.inode == from_sb?.inode {
+          throw CmdErr(EX_USAGE_CODE, "\(argv) and \(to_name) are the same file")
+        }
     }
-    await install(args[0], to_name, options.fset, options.iflags)
-    exit(EX_OK_CODE)
+    try await install(args[0], to_name, options.fset, options.iflags)
   }
 
   /*

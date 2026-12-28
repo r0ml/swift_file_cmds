@@ -15,7 +15,7 @@ import Darwin
 let EFTYPE_CODE = EFTYPE
 
 /// What the C library's `errno` has now.
-func lastError() -> Int32 { errno }
+// func lastError() -> Int32 { errno }
 
 /// Leaves `code` as the last error, for `lastError()` to find.
 func rememberError(_ code : Int32) { errno = code }
@@ -89,8 +89,9 @@ func setDefaultMode(_ fd : Int32) {
 }
 
 /// Gives the file an owner; 0 or the error code.
-func setOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 {
-  fchown(fd, uid, gid) == 0 ? 0 : errno
+func setOwner(_ fd : Int32, uid : UInt32, gid : UInt32) throws(Errno) {
+  if 0 == fchown(fd, uid, gid) { return }
+  throw Errno.lastErrnoValue
 }
 
 

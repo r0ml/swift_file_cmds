@@ -7,6 +7,8 @@ import Darwin
 
 
 /// Makes a fifo (`mkfifo(2)`); 0 when that worked, or the error code.
-func createFIFO(_ path : String, _ mode : FileMode) -> Int32 {
-  Darwin.mkfifo(path, mode.rawValue) == 0 ? 0 : errno
+func createFIFO(_ path : String, _ mode : FileMode) throws(POSIXErrno) {
+  let e = Darwin.mkfifo(path, mode.rawValue)
+  if e == 0 { return }
+  throw POSIXErrno(fn: "mkfifo", reason: path)
 }

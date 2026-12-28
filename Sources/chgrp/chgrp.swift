@@ -105,7 +105,7 @@ let siginfo = Mutex<Bool>(false)
 
     if options.Rflag {
       if options.hflag && (options.Hflag || options.Lflag) {
-        errx(1, "the -R\(options.Hflag ? "H" : "L") and -h options may not be specified together")
+        throw CmdErr(1, "the -R\(options.Hflag ? "H" : "L") and -h options may not be specified together")
       }
       if options.Lflag {
         options.fts_options = .LOGICAL
@@ -128,7 +128,7 @@ let siginfo = Mutex<Bool>(false)
 
     let gname = options.args.removeFirst()
     options.gname = gname
-    options.gid = a_gid(gname, options.isnumeric)
+    options.gid = try a_gid(gname, options.isnumeric)
     return options
   }
 
@@ -201,7 +201,7 @@ let siginfo = Mutex<Bool>(false)
         }
       } catch {
         if !options.fflag {
-          chownerr(p.path, error.code)
+          try chownerr(p.path, Errno(rawValue: error.code))
           rval = 1
         }
       }
@@ -209,29 +209,29 @@ let siginfo = Mutex<Bool>(false)
     throw CmdErr(rval, "")
   }
 
-  func a_gid(_ s : String, _ isn : Bool) -> GroupID {
+  func a_gid(_ s : String, _ isn : Bool) throws(CmdErr) -> GroupID {
     if s.isEmpty { return GroupID(0) }   /* Argument was "uid[:.]". */
 
     if !isn, let gr = getGroupEntry(for: s) {
       return GroupID(UInt32(gr.groupId))
     }
 
-    return GroupID(id(s, "group"))
+    return try GroupID(id(s, "group"))
   }
 
-  func id(_ name : String, _ type : String) -> UInt32 {
+  func id(_ name : String, _ type : String) throws(CmdErr) -> UInt32 {
     let UID_MAX = 2147483647  /* max value for a uid_t (2^31-2) */
     if let val = Int(name), val >= 0, val <= UID_MAX {
       return UInt32(val)
     }
-    errx(1, "\(name): illegal \(type) name")
+    throw CmdErr(1, "\(name): illegal \(type) name")
   }
 
   /// Reports the failure of a change of owner or group.
-  func chownerr(_ file : String, _ code : Int32) {
+  func chownerr(_ file : String, _ code : Errno) throws(CmdErr) {
 
     /* Check for chown without being root. */
-    if code != Errno.notPermitted.rawValue || (options.uid != nil && UserID.effective.rawValue != 0) {
+    if code != Errno.notPermitted || (options.uid != nil && UserID.effective.rawValue != 0) {
       warnc(code, file)
       return
     }

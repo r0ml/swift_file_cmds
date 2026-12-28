@@ -102,7 +102,7 @@ import CMigration
         crc_total = vl.2
         options.pfncn(fn, vl.0, vl.1)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, fn ?? "stdin")
+        warnc((error as? Errno) ?? Errno.ioError, fn ?? "stdin")
         rval = 1
       }
     }
@@ -116,7 +116,7 @@ import CMigration
       do {
         fd = try FileDescriptor.open(FilePath(fn), .readOnly)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, fn)
+        warnc((error as? Errno) ?? Errno.ioError, fn)
         rval = 1
         continue
       }

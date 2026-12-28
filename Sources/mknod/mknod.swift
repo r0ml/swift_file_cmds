@@ -94,7 +94,7 @@ import CMigration
           options.r_flag = 2
         case "F":
           guard let pack = packers[v] else {
-            errx(1, "invalid format: \(v)")
+            throw CmdErr(1, "invalid format: \(v)")
           }
           options.pack = pack
           options.hasformat = true
@@ -115,14 +115,13 @@ import CMigration
             options.gid = UInt32(truncatingIfNeeded: gid)
             break
           }
-          errx(1, "\(v): invalid group name")
+          throw CmdErr(1, "\(v): invalid group name")
 
         case "m":
           do {
             _ = try FileMode(parsing: v)
           } catch {
-            warnc(error.code, "Cannot set file mode `\(v)'")
-            exit(1)
+            throw CmdErr(1, errno: POSIXErrno(error.code, reason: "Cannot set file mode `\(v)'"))
           }
           options.modes = v
         case "?":
@@ -150,12 +149,12 @@ import CMigration
         options.mode |= modeBlockDevice
       case "p":
         if options.hasformat {
-          errx(1, "format is meaningless for fifos")
+          throw CmdErr(1, "format is meaningless for fifos")
         }
         options.mode |= modeFIFO
         options.fifo = true
       default:
-        errx(1, "node type must be 'b', 'c' or 'p'.")
+        throw CmdErr(1, "node type must be 'b', 'c' or 'p'.")
     }
 
     if options.fifo {
@@ -173,7 +172,7 @@ import CMigration
       if let n = strtoul0(v) {
         numbers.append(n)
       } else {
-        errx(1, "invalid number: \(v)")
+        throw CmdErr(1, "invalid number: \(v)")
       }
     }
     options.numbers = numbers
@@ -227,15 +226,14 @@ import CMigration
       }
     }
     if failure != 0 {
-      warnc(failure, options.name)
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno(Errno(rawValue: failure), reason: options.name))
     }
     if let gid = options.gid {
       do {
         try FilePath(options.name).setOwner(user: nil, group: GroupID(gid), followTargetSymlink: true)
       } catch {
         /* XXX Should we unlink the files here? */
-        warnc(error.code, "\(options.name): uid/gid not changed")
+        warnc(error, "\(options.name): uid/gid not changed")
       }
     }
   }

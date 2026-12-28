@@ -69,20 +69,17 @@ import CMigration
     var target = options.target
 
     if lookupNode(target, followLinks: false).info != nil {
-      warnc(Errno.fileExists.rawValue, target)
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno(Errno.fileExists, reason: target))
     }
 
     /* If source doesn't exist, quit now. */
     switch lookupNode(source, followLinks: true) {
       case .failed(let e):
-        warnc(e, source)
-        exit(1)
+        throw CmdErr(1, errno: POSIXErrno(Errno(rawValue: e), reason: source))
       case .found(let sb):
         /* Only symbolic links to directories. */
         if sb.isDirectory {
-          warnc(Errno.isDirectory.rawValue, source)
-          exit(1)
+          throw CmdErr(1, errno: POSIXErrno(Errno.isDirectory, reason: source))
         }
     }
 
@@ -94,18 +91,15 @@ import CMigration
     if target.utf8.last == 0x2F {
       let path = target + "/" + basename(source)
       if source.utf8.count >= PATH_MAX || path.utf8.count >= PATH_MAX {
-        warnc(Errno.fileNameTooLong.rawValue, source)
-        exit(1)
+        throw CmdErr(1, errno: POSIXErrno(Errno.fileNameTooLong, reason: source))
       }
       target = path
     }
 
     let failure = makeHardLink(source, at: target)
     if failure != 0 {
-      warnc(failure, target)
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno(failure, reason: target))
     }
-    exit(0)
   }
 
   /// What `basename(3)` makes of `path`.

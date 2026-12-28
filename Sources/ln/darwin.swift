@@ -7,14 +7,16 @@ import Darwin
 
 /// Makes a symbolic link at `path` holding `contents` exactly as given (`symlink(2)`; a `FilePath` would drop
 /// a trailing slash); 0, or the error number.
-func makeSymlink(_ contents : String, at path : String) -> Int32 {
-  Darwin.symlink(contents, path) == 0 ? 0 : errno
+func makeSymlink(_ contents : String, at path : String) throws(Errno) {
+  if 0 == Darwin.symlink(contents, path) { return }
+  throw Errno.lastErrnoValue
 }
 
 /// Makes a hard link at `path` to `source`; if `followLinks` a symlink at the end of `source` is followed
 /// (`linkat(2)`).  0 when that worked, or the error code.
-func makeHardLink(_ source : String, at path : String, followLinks : Bool) -> Int32 {
-  linkat(AT_FDCWD, source, AT_FDCWD, path, followLinks ? AT_SYMLINK_FOLLOW : 0) == 0 ? 0 : errno
+func makeHardLink(_ source : String, at path : String, followLinks : Bool) throws(Errno) {
+  if 0 == linkat(AT_FDCWD, source, AT_FDCWD, path, followLinks ? AT_SYMLINK_FOLLOW : 0) { return }
+  throw Errno.lastErrnoValue
 }
 
 /// Writes out what has been printed so far.

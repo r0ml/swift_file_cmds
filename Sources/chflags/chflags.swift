@@ -198,7 +198,7 @@ import Synchronization
         }
       } catch {
         if !options.fflag {
-          warnc(error.code, p.path)
+          warnc(error, p.path)
           rval = 1
         }
       }

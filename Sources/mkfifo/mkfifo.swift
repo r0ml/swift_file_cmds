@@ -80,10 +80,9 @@ import CMigration
         fifomode = try FileMode(parsing: options.modestr, applyingTo: BASEMODE)
       } catch {
         if error.code != 0 {
-          warnc(error.code, "setmode")
-          exit(1)
+          throw CmdErr(1, errno: POSIXErrno(error.code, reason: "setnode"))
         }
-        errx(1, "invalid file mode: \(options.modestr)")
+        throw CmdErr(1, "invalid file mode: \(options.modestr)")
       }
     }
 
@@ -94,13 +93,14 @@ import CMigration
 
     var exitval = 0
     for argv in options.args {
-      let failure = createFIFO(argv, fifomode)
-      if failure != 0 {
-        warnc(failure, argv)
-        exitval = 1
+      do {
+        try createFIFO(argv, fifomode)
+      } catch {
+          warnc(error, argv)
+          exitval = 1
+        }
       }
-    }
-    exit(exitval)
+    throw CmdErr(exitval, "")
   }
 
   var usage = "usage: mkfifo [-m mode] fifo_name ..."

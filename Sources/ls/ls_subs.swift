@@ -97,11 +97,11 @@ extension ls {
    * traversal it passes linked lists of structures to display() which represent
    * a superset (may be exact set) of the files to be displayed.
    */
-  func traverse(_ args : [String], _ ff : FTSFlags) {
+  func traverse(_ args : [String], _ ff : FTSFlags) throws(CmdErr) {
     let j = Comparer(options.f_samesort, options.f_listdir, options.sortfcn)
     let k = options.f_nosort ? nil : j.mastercmp
     guard let ftsp = try? FTSWalker(path: args, options: ff, sort: k) else {
-      err(1, "fts_open")
+      throw CmdErr(1, "fts_open")
     }
 
     /*
@@ -110,7 +110,7 @@ extension ls {
      */
     let chp = ftsp.children
     if !chp.isEmpty {
-      display(nil, chp)
+      try display(nil, chp)
     }
 
     if options.f_listdir {
@@ -167,7 +167,7 @@ extension ls {
               curr.number = NO_PRINT
             }
           }
-          display(p, chp)
+          try display(p, chp)
 
           if !options.f_recursive && !chp.isEmpty {
             p.setAction(.SKIP)
@@ -194,8 +194,7 @@ extension ls {
     if failure == 0 { failure = ftsp.error?.code ?? 0 }
     if failure == ENEEDAUTH { failure = EPERM }
     if failure != 0 {
-      warnc(failure, "fts_read")
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno(failure, reason: "fts_read"))
     }
   }
 
@@ -204,7 +203,7 @@ extension ls {
    * along with any other necessary information to the print function.  P
    * points to the parent directory of the display list.
    */
-  func display(_ p : FTSEntry?, _ list : [FTSEntry]) {
+  func display(_ p : FTSEntry?, _ list : [FTSEntry]) throws(CmdErr) {
     let needstats = options.f_inode || options.f_longform || options.f_size
     var btotal = UInt(0)
 
@@ -302,7 +301,9 @@ extension ls {
           maxuser = max(maxuser, UInt(np.user.utf8.count))
           maxgroup = max(maxgroup, UInt(np.group.utf8.count))
           if options.f_flags {
-            guard let f = flagsString(sp.flags.rawValue) else { err(1, "fflagstostr") }
+            guard let f = flagsString(sp.flags.rawValue) else {
+              throw CmdErr(1, "fflagstostr")
+            }
             np.flags = f.isEmpty ? "-" : f
             maxflags = max(maxflags, UInt(np.flags.utf8.count))
           }

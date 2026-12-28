@@ -45,7 +45,6 @@ static uid_t uid;
  */
 /// Set by SIGINFO (control-T): the next file removed is reported.
 let info = Mutex<Bool>(false)
-let unix2003 = true
 
 /// Whether SIGINFO has been seen since the last time (and forgets it).
 func takeInfo() -> Bool {
@@ -206,16 +205,16 @@ func takeInfo() -> Bool {
         }
       }
       if options.rflag {
-        rm_tree(options.args, &eval)
+        try rm_tree(options.args, &eval)
       } else {
-        rm_file(options.args, &eval)
+        try rm_file(options.args, &eval)
       }
     }
 
     exit(Int(eval))
   }
 
-  func rm_tree(_ args : [String], _ eval : inout Int32) {
+  func rm_tree(_ args : [String], _ eval : inout Int32) throws(CmdErr) {
     /*	FTS *fts;
      FTSENT *p;
      int needstat;
@@ -252,7 +251,7 @@ func takeInfo() -> Bool {
       if options.fflag && error.code == ENOENT {
         return
       }
-      err(1, "fts_open")
+      throw CmdErr(1, "fts_open")
     }
 
     for var p in fts {
@@ -267,7 +266,7 @@ func takeInfo() -> Bool {
           }
           continue
         case .ERR:
-          errx(1, "\(p.path): \(p.errno.localizedDescription)")
+          throw CmdErr(1, "\(p.path): \(p.errno.localizedDescription)")
         case .NS:
           /*
            * Assume that since fts_read() couldn't stat the
@@ -285,11 +284,7 @@ func takeInfo() -> Bool {
           /* Pre-order: give user chance to skip. */
           /* In conformance mode the user is prompted to skip processing the contents.
            * Then the option to delete the dir is presented post-order */
-          if (!options.fflag &&
-              ( (unix2003 && !checkdir(p.path)) ||
-                (!unix2003 && !check(p.path, p.accpath, p.statp))
-              )
-          ) {
+          if !options.fflag && !checkdir(p.path) {
             p.setAction(.SKIP)
             p.number = SKIPPED
           }
@@ -301,7 +296,7 @@ func takeInfo() -> Bool {
             do {
               try FilePath(p.accpath).setFlags(pstat.flags.subtracting([.userAppend, .userImmutable]))
             } catch {
-              warnc(error.code, p.path)
+              warnc(error, p.path)
               eval = 1
             }
           }
@@ -310,18 +305,21 @@ func takeInfo() -> Bool {
           /* Post-order: see if user skipped. */
           if (p.number == SKIPPED) { /*in legacy mode, the user was prompted pre-order */
             continue
-          } else if (unix2003) {
+          } else {
             /* delete directory if force is on, or if user answers Y to prompt */
-            if (options.fflag || check(p.path, p.accpath, p.statp)) {
+            if options.fflag {
+              break
+            } else if try check(p.path, p.accpath, p.statp) {
               break
             } else {
               continue
             }
           }
         default:
-          if (!options.fflag &&
-              !check(p.path, p.accpath, pstat)) {
-            continue
+          if !options.fflag {
+            if try !check(p.path, p.accpath, pstat) {
+              continue
+            }
           }
       }
 
@@ -405,13 +403,12 @@ func takeInfo() -> Bool {
             }
         }
       }
-      warnc(failure?.code ?? 0, p.path)
+      warnc(failure ?? POSIXErrno(0), p.path)
       eval = 1
     }
        // The C rm ends with `if (!fflag && errno) err(1, "fts_read")`.
        if !options.fflag, let error = fts.error {
-         warnc(error.code, "fts_read")
-         exit(1)
+         throw CmdErr(1, errno: POSIXErrno(error.code, reason: "fts_read"))
        }
   }
 
@@ -425,7 +422,7 @@ func takeInfo() -> Bool {
     }
   }
 
-  func rm_file(_ args : [String], _ eval : inout Int32 ) {
+  func rm_file(_ args : [String], _ eval : inout Int32 ) throws(CmdErr) {
     //	struct stat sb;
     /*
      * Remove a file.  POSIX 1003.2 states that, by default, attempting
@@ -434,24 +431,24 @@ func takeInfo() -> Bool {
     for f in args {
       /* Assume if can't stat the file, can't unlink it. */
       var sb : Stat? = nil
-      var statError : Int32 = 0
+      var statError : Errno = Errno(rawValue: 0)
       do throws(Errno) {
         sb = try FilePath(f).stat(followTargetSymlink: false)
       } catch {
-        statError = error.rawValue
+        statError = error
       }
       var wtyp = FileType(rawValue: 0)
       if let sb {
         wtyp = sb.type
         if options.Wflag {
-          warnc(EEXIST, f)
+          warnc(Errno.fileExists, f)
           eval = 1
           continue
         }
       } else if options.Wflag {
         wtyp = .whiteout
       } else {
-        if (!options.fflag || statError != ENOENT) {
+        if (!options.fflag || statError != Errno.noSuchFileOrDirectory) {
           warnc(statError, f)
           eval = 1
         }
@@ -465,8 +462,10 @@ func takeInfo() -> Bool {
       }
 
       // if wtyp != .whiteout, sb won't be nil
-      if (!options.fflag && wtyp != .whiteout && !check(f, f, sb!)) {
-        continue
+      if !options.fflag && wtyp != .whiteout {
+          if try !check(f, f, sb!) {
+            continue
+          }
       }
       var failure : POSIXErrno? = nil
       let path = FilePath(f)
@@ -505,8 +504,8 @@ func takeInfo() -> Bool {
         }
       }
       if let failure {
-        if !options.fflag || failure.code != ENOENT {
-          warnc(failure.code, f)
+        if !options.fflag || Errno(rawValue: failure.code) != Errno.noSuchFileOrDirectory {
+          warnc(Errno(rawValue: failure.code), f)
           eval = 1
         }
       } else {
@@ -532,7 +531,7 @@ func takeInfo() -> Bool {
     return yes_or_no()
   }
 
-  func check(_ path : String, _ name : String, _ sp : Stat) -> Bool {
+  func check(_ path : String, _ name : String, _ sp : Stat) throws(CmdErr) -> Bool {
     //	char modep[15], *flagsp;
 
     var stderr = FileDescriptor.standardError
@@ -556,7 +555,7 @@ func takeInfo() -> Bool {
       let modep = strmode(sp.type, sp.permissions)
 
       guard let flagsp = fflagstostr(sp.flags) else {
-        err(1, "fflagstostr")
+        throw CmdErr(1, "fflagstostr")
       }
       // (as user_from_uid and group_from_gid do, a number stands in for a name that isn't there)
       let u = getPasswd(of: Int(sp.userID.rawValue))?.name ?? String(sp.userID.rawValue)

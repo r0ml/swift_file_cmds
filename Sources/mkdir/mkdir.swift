@@ -35,16 +35,16 @@
 import CMigration
 
 @main struct mkdir : ShellCommand {
-
+  
   struct CommandOptions {
     var mode : String?
     var pflag : Bool = false
     var vflag : Bool = false
     var args : [String] = []
   }
-
+  
   var options : CommandOptions!
-
+  
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
     let go = BSDGetopt("m:pv")
@@ -66,45 +66,45 @@ import CMigration
     } catch(let e) {
       throw CmdErr(64, e.message)
     }
-
+    
     opts.args = go.remaining
     if opts.args.isEmpty {
       throw CmdErr(64)
     }
     return opts
   }
-
+  
   func runCommand() async throws(CmdErr) {
     let allAccess = FileMode(0o777)
     var omode = allAccess
     if let m = options.mode {
       guard let change = try? FileMode(parsing: m, applyingTo: allAccess) else {
-        errx(1, "invalid file mode: \(m)")
+        throw CmdErr(1, "invalid file mode: \(m)")
       }
       omode = change
     }
-
+    
     var exitval = 0
     for arg in options.args {
       var success : Int
       if options.pflag {
         success = build(arg, omode)
       } else {
-        let failure = makeDirectoryNode(arg, omode)
-        if failure != 0 {
-          warnc(failure, failure == Errno.notDirectory.rawValue || failure == Errno.noSuchFileOrDirectory.rawValue ? dirname(arg) : arg)
-          success = 0
-        } else {
+        do {
+          try makeDirectoryNode(arg, omode)
           success = 1
           if options.vflag {
             print(arg)
           }
+        } catch {
+          warnc(error, error.errno == Errno.notDirectory || error.errno == Errno.noSuchFileOrDirectory ? dirname(arg) : arg)
+          success = 0
         }
       }
       if success == 0 {
         exitval = 1
       }
-
+      
       /*
        * The mkdir() and umask() calls both honor only the low
        * nine bits, so if you try to set a mode including the
@@ -114,16 +114,17 @@ import CMigration
        * on newly created directories only.
        */
       if success == 1 && options.mode != nil {
-        let failure = changeMode(arg, omode)
-        if failure != 0 {
-          warnc(failure, arg)
+        do {
+          try changeMode(arg, omode)
+        } catch {
+          warnc(error, arg)
           exitval = 1
         }
       }
     }
     exit(exitval)
   }
-
+  
   /// What `dirname(3)` makes of `path`.
   func dirname(_ path : String) -> String {
     var b = Array(path.utf8)
@@ -137,7 +138,7 @@ import CMigration
     if b.isEmpty { return "/" }
     return String(decoding: b, as: UTF8.self)
   }
-
+  
   /*
    * Returns 1 if a directory has been created,
    * 2 if it already existed, and 0 on failure.
@@ -150,7 +151,7 @@ import CMigration
     var last = false
     var i = 0
     if bytes.first == 0x2F { i = 1 }  // Skip leading '/'.
-
+    
     while !last {
       if i >= bytes.count {
         last = true
@@ -178,54 +179,47 @@ import CMigration
         first = false
       }
       if last { oumask.setUmask() }
-      let failure = makeDirectoryNode(pth, last ? omode : FileMode(0o777))
-      if failure != 0 {
-        if failure == Errno.fileExists.rawValue || failure == Errno.isDirectory.rawValue {
+      do {
+        try makeDirectoryNode(pth, last ? omode : FileMode(0o777))
+        if options.vflag {
+          print(pth)
+        }
+      } catch {
+        if error.errno == Errno.fileExists || error.errno == Errno.isDirectory {
           do {
             if try Stat(for: pth).type == .directory {
               if last { retval = 2 }
             } else {
-              warnc(last ? Errno.fileExists.rawValue : Errno.notDirectory.rawValue, pth)
+              warnc(last ? Errno.fileExists : Errno.notDirectory, pth)
               retval = 0
             }
           } catch {
-            warnc(error.code, pth)
+            warnc(error, pth)
             retval = 0
           }
           if retval == 0 { break }
         } else {
-          warnc(failure, pth)
+          warnc(error, pth)
           retval = 0
           break
         }
-      } else if options.vflag {
-        print(pth)
-      }
+      } 
       i += 1
     }
     if !first && !last { oumask.setUmask() }
     return retval
   }
-
+  
   var usage = "usage: mkdir [-pv] [-m mode] directory_name ..."
-}
-
-/// Makes the directory at `path` with `mode` (before the umask); 0, or the error number.
-func makeDirectoryNode(_ path : String, _ mode : FileMode) -> Int32 {
-  do {
+  
+  
+  /// Makes the directory at `path` with `mode` (before the umask); 0, or the error number.
+  func makeDirectoryNode(_ path : String, _ mode : FileMode) throws(POSIXErrno) {
     try FilePath(path).makeDirectory(FilePermissions(rawValue: mode.rawValue))
-    return 0
-  } catch {
-    return error.code
   }
-}
-
-/// Sets the permissions of the directory at `path` (following a link); 0, or the error number.
-func changeMode(_ path : String, _ mode : FileMode) -> Int32 {
-  do {
+  
+  /// Sets the permissions of the directory at `path` (following a link); 0, or the error number.
+  func changeMode(_ path : String, _ mode : FileMode) throws(POSIXErrno) {
     try FilePath(path).setPermissions(FilePermissions(rawValue: mode.rawValue), followTargetSymlink: true)
-    return 0
-  } catch {
-    return error.code
   }
 }

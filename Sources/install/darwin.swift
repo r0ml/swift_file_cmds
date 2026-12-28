@@ -70,18 +70,18 @@ func transferBufferSize() -> Int {
 /// What opening a file gave: the descriptor, or the error code.
 enum OpenResult {
   case opened(Int32)
-  case failed(Int32)
+  case failed(Errno)
 }
 
 func openForReading(_ path : String) -> OpenResult {
   let fd = open(path, O_RDONLY, 0)
-  return fd < 0 ? .failed(errno) : .opened(fd)
+  return fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd)
 }
 
 /// Makes a new file, which mustn't be there, to read and write (`O_RDWR|O_CREAT|O_EXCL`).
 func createNewFile(_ path : String, mode : UInt32) -> OpenResult {
   let fd = open(path, O_RDWR | O_CREAT | O_EXCL, mode_t(mode))
-  return fd < 0 ? .failed(errno) : .opened(fd)
+  return fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd)
 }
 
 /// Makes a file with a name from `template` (ending in XXXXXX) and opens it (`mkstemp(3)`).
@@ -90,7 +90,7 @@ func makeTemporaryFile(_ template : String) -> (result : OpenResult, path : Stri
   let fd = mkstemp(&chars)
   let bytes = chars.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
   let path = String(decoding: bytes, as: UTF8.self)
-  return (fd < 0 ? .failed(errno) : .opened(fd), path)
+  return (fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd), path)
 }
 
 func closeDescriptor(_ fd : Int32) {
@@ -98,8 +98,9 @@ func closeDescriptor(_ fd : Int32) {
 }
 
 /// Goes to the start of the file; 0 when that worked, or the error code.
-func rewindDescriptor(_ fd : Int32) -> Int32 {
-  lseek(fd, 0, SEEK_SET) < 0 ? errno : 0
+func rewindDescriptor(_ fd : Int32) throws(Errno) {
+  if 0 <= lseek(fd, 0, SEEK_SET) { return }
+  throw Errno.lastErrnoValue
 }
 
 /// Reads up to `buffer.count` bytes; the count, or the negative of the error code.
@@ -115,23 +116,28 @@ func writeDescriptor(_ fd : Int32, from buffer : [UInt8], count : Int) -> Int {
 }
 
 /// Makes the file's data safe on disk (`fsync(2)`); 0 when that worked, or the error code.
-func syncDescriptor(_ fd : Int32) -> Int32 {
-  fsync(fd) == -1 ? errno : 0
+func syncDescriptor(_ fd : Int32) throws(Errno) {
+  if fsync(fd) == -1 { throw Errno.lastErrnoValue }
 }
 
 /// Copies the data of a file, as sparse as it was (`fcopyfile(3)`); 0 when that worked, or the error code.
-func copyData(from : Int32, to : Int32) -> Int32 {
-  fcopyfile(from, to, nil, UInt32(COPYFILE_DATA | COPYFILE_DATA_SPARSE)) == 0 ? 0 : errno
+func copyData(from : Int32, to : Int32) throws(Errno) {
+  if 0 != fcopyfile(from, to, nil, UInt32(COPYFILE_DATA | COPYFILE_DATA_SPARSE)) {
+    throw Errno.lastErrnoValue
+  }
 }
 
 /// Copies the extended attributes of a file (`fcopyfile(3)`); 0 when that worked, or the error code.
-func copyExtendedAttributes(from : Int32, to : Int32) -> Int32 {
-  fcopyfile(from, to, nil, UInt32(COPYFILE_XATTR)) == 0 ? 0 : errno
+func copyExtendedAttributes(from : Int32, to : Int32) throws(Errno) {
+  if 0 != fcopyfile(from, to, nil, UInt32(COPYFILE_XATTR)) { throw Errno.lastErrnoValue }
 }
 
 /// Copies the ACL of a file (`fcopyfile(3)`); 0 when that worked, or the error code.
-func copyACL(from : Int32, to : Int32) -> Int32 {
-  fcopyfile(from, to, nil, UInt32(COPYFILE_ACL)) == 0 ? 0 : errno
+func copyACL(from : Int32, to : Int32) throws(Errno) {
+  if 0 == fcopyfile(from, to, nil, UInt32(COPYFILE_ACL)) {
+    return
+  }
+  throw Errno.lastErrnoValue
 }
 
 // MARK: changing things (each is 0 when it worked, or the error code)
@@ -145,19 +151,19 @@ func changeOwner(_ fd : Int32, uid : UInt32, gid : UInt32) -> Int32 { fchown(fd,
 // MARK: the log
 
 /// Locks (or unlocks) all of the file open as `fd`, waiting for the lock (`fcntl(2)`); 0 when that worked, or the error code.
-func lockDescriptor(_ fd : Int32, unlock : Bool) -> Int32 {
+func lockDescriptor(_ fd : Int32, unlock : Bool) throws(Errno) {
   var lock = flock()
   lock.l_start = 0
   lock.l_len = 0
   lock.l_whence = Int16(SEEK_SET)
   lock.l_type = Int16(unlock ? F_UNLCK : F_WRLCK)
-  return fcntl(fd, F_SETLKW, &lock) == -1 ? errno : 0
+  if fcntl(fd, F_SETLKW, &lock) == -1 { throw Errno.lastErrnoValue }
 }
 
 /// Opens the log to add to, making it if it isn't there.
 func openLog(_ path : String) -> OpenResult {
   let fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o666)
-  return fd < 0 ? .failed(errno) : .opened(fd)
+  return fd < 0 ? .failed(Errno.lastErrnoValue) : .opened(fd)
 }
 
 /// Writes all of `text` to the descriptor (a log line is written at once).

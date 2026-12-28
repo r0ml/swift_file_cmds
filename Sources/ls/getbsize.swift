@@ -40,60 +40,62 @@
 
 import CMigration
 
-/// The block size that the `BLOCKSIZE` environment variable (or what stands for it) asks for, and the heading for
-/// the column of block counts (`getbsize(3)`).
-func getbsize(_ spec : String?) -> (header : String, blocksize : UInt) {
-  let KB = 1 << 10, MB = 1 << 20, GB = 1 << 30
-  let MAXB = GB
-
-  guard let p = spec, !p.isEmpty else { return ("512-blocks", 512) }
-
-  // strtol(p, &ep, 10)
-  var rest = Substring(p).drop { $0 == " " || $0 == "\t" }
-  var negative = false
-  if let c = rest.first, c == "+" || c == "-" {
-    negative = c == "-"
-    rest = rest.dropFirst()
-  }
-  var n = 0
-  while let c = rest.first, let d = c.wholeNumberValue, c.isASCII {
-    n = n.multipliedReportingOverflow(by: 10).overflow ? Int.max : n * 10 + d
-    rest = rest.dropFirst()
-  }
-  if negative { n = -n }
-
-  var form = ""
-  var max = MAXB
-  var mul = 1
-  var bad = false
-  if rest.count > 1 {
-    bad = true
-  } else {
-    switch rest.first {
-      case "G", "g": form = "G"; max = MAXB / GB; mul = GB
-      case "M", "m": form = "M"; max = MAXB / MB; mul = MB
-      case "K", "k": form = "K"; max = MAXB / KB; mul = KB
-      case "B", "b", nil: break
-      default: bad = true
+extension ls {
+  /// The block size that the `BLOCKSIZE` environment variable (or what stands for it) asks for, and the heading for
+  /// the column of block counts (`getbsize(3)`).
+  func getbsize(_ spec : String?) -> (header : String, blocksize : UInt) {
+    let KB = 1 << 10, MB = 1 << 20, GB = 1 << 30
+    let MAXB = GB
+    
+    guard let p = spec, !p.isEmpty else { return ("512-blocks", 512) }
+    
+    // strtol(p, &ep, 10)
+    var rest = Substring(p).drop { $0 == " " || $0 == "\t" }
+    var negative = false
+    if let c = rest.first, c == "+" || c == "-" {
+      negative = c == "-"
+      rest = rest.dropFirst()
     }
+    var n = 0
+    while let c = rest.first, let d = c.wholeNumberValue, c.isASCII {
+      n = n.multipliedReportingOverflow(by: 10).overflow ? Int.max : n * 10 + d
+      rest = rest.dropFirst()
+    }
+    if negative { n = -n }
+    
+    var form = ""
+    var max = MAXB
+    var mul = 1
+    var bad = false
+    if rest.count > 1 {
+      bad = true
+    } else {
+      switch rest.first {
+        case "G", "g": form = "G"; max = MAXB / GB; mul = GB
+        case "M", "m": form = "M"; max = MAXB / MB; mul = MB
+        case "K", "k": form = "K"; max = MAXB / KB; mul = KB
+        case "B", "b", nil: break
+        default: bad = true
+      }
+    }
+    if bad {
+      warnx("\(p): unknown blocksize")
+      n = 512
+      form = ""
+      max = MAXB
+      mul = 1
+    }
+    if n > max {
+      warnx("maximum blocksize is \(MAXB / GB)G")
+      n = max
+    }
+    var blocksize = n * mul
+    if blocksize < 512 {
+      warnx("minimum blocksize is 512")
+      form = ""
+      blocksize = 512
+      n = 512
+    }
+    return ("\(n)\(form)-blocks", UInt(blocksize))
   }
-  if bad {
-    warnx("\(p): unknown blocksize")
-    n = 512
-    form = ""
-    max = MAXB
-    mul = 1
-  }
-  if n > max {
-    warnx("maximum blocksize is \(MAXB / GB)G")
-    n = max
-  }
-  var blocksize = n * mul
-  if blocksize < 512 {
-    warnx("minimum blocksize is 512")
-    form = ""
-    blocksize = 512
-    n = 512
-  }
-  return ("\(n)\(form)-blocks", UInt(blocksize))
 }

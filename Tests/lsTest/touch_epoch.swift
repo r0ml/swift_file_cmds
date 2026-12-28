@@ -35,7 +35,7 @@ main(int argc, char *argv[])
 	unsigned long long val;
 
 	if (argc < 2)
-		errx(1, "usage: %s file [file ...]", getprogname());
+		throw CmdErr(1, "usage: %s file [file ...]", getprogname());
 
 	/* Overflows localtime() - used for testing ls(1) resilience */
 	val = 67768036191705600;

@@ -275,7 +275,7 @@ import zlib
             let len = v.utf8.count
             if len != 0 {
               if len > Self.SUFFIX_MAXLEN {
-                errx(1, "incorrect suffix: '\(v)': too long")
+                throw CmdErr(1, "incorrect suffix: '\(v)': too long")
               }
               options.suffixes[0].zipped = v
             } else {
@@ -320,9 +320,9 @@ import zlib
       print_list(-1, 0, "(totals)", 0)
     }
     if r.exit_value == 0 && flushStandardOutput() != 0 {
-      err(1, "stdout")
+      throw CmdErr(1, "stdout")
     }
-    exit(r.exit_value)
+    throw CmdErr(r.exit_value, "")
   }
 
   /* split up $GZIP and prepend it to the argument list */
@@ -412,7 +412,7 @@ usage: \(programName) [-123456789acdfhklLNnqrtVv] [-S .suffix] [<file> [<file> .
   }
 
   /* maybe print a warning */
-  func maybe_warn(_ msg : String, _ code : Int32 = lastError()) {
+  func maybe_warn(_ msg : String, _ code : Errno = .lastErrnoValue) {
     if !options.qflag {
       warnc(code, msg)
     }
@@ -432,7 +432,7 @@ usage: \(programName) [-123456789acdfhklLNnqrtVv] [-S .suffix] [<file> [<file> .
   }
 
   /* maybe print an error */
-  func maybe_err(_ msg : String, _ code : Int32 = lastError()) -> Never {
+  func maybe_err(_ msg : String, _ code : Errno = .lastErrnoValue) -> Never {
     if !options.qflag {
       warnc(code, msg)
     }

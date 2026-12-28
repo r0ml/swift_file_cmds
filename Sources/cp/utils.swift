@@ -40,10 +40,10 @@ func cp_pct(_ x : Int, _ y : Int) -> Int {
 }
 
 /// The `errno` value carried by an error thrown from a file operation.
-func errcode(_ e : any Error) -> Int32 {
-  if let e = e as? POSIXErrno { return e.code }
-  if let e = e as? Errno { return e.rawValue }
-  return EIO
+func errnox(_ e : any Error) -> Errno {
+  if let e = e as? POSIXErrno { return Errno(rawValue: e.code) }
+  if let e = e as? Errno { return e }
+  return .ioError
 }
 
 /// The size of the buffer used when a file is copied by reading and writing.
@@ -63,18 +63,18 @@ private func progress(_ from : String, _ to : String, _ done : Int, _ size : Int
 extension cp {
   /// Copies one chunk from `from_fd` to `to_fd`.
   /// - Returns: the number of bytes copied, 0 at the end of the file, or -1 on an error (with its `errno` value).
-  func copy_fallback(_ from_fd : FileDescriptor, _ to_fd : FileDescriptor) -> (count : Int, error : Int32) {
+  func copy_fallback(_ from_fd : FileDescriptor, _ to_fd : FileDescriptor) throws(Errno) -> Int {
     do {
       var buf = try from_fd.readUpToCount(copyBufferSize)
       let rcount = buf.count
-      if rcount == 0 { return (0, 0) }
+      if rcount == 0 { return 0 }
       while buf.count > 0 {
         let n = try to_fd.write(buf)
         buf = Array(buf.dropFirst(n))
       }
-      return (rcount, 0)
+      return rcount
     } catch {
-      return (-1, errcode(error))
+      throw errnox(error)
     }
   }
 
@@ -118,7 +118,7 @@ extension cp {
           return true
         }
       } catch {
-        warnc(errcode(error), entp.path)
+        warnc(errnox(error), entp.path)
         return true
       }
     }
@@ -176,8 +176,8 @@ extension cp {
       if clonefile(entp.path, topp.string, 0) == 0 {
         return false
       }
-      let e = errno
-      if e != ENOTSUP {
+      let e = Errno.lastErrnoValue
+      if e != Errno.notSupported {
         warnc(e, "\(topp): clonefile failed")
         return true
       }
@@ -187,7 +187,7 @@ extension cp {
       do {
         try topp.createHardLink(to: FilePath(entp.path))
       } catch {
-        warnc(error.code, topp.string)
+        warnc(error, topp.string)
         return true
       }
       return false
@@ -197,20 +197,20 @@ extension cp {
       do {
         try topp.createSymbolicLink(to: FilePath(entp.path))
       } catch {
-        warnc(error.code, topp.string)
+        warnc(error, topp.string)
         return true
       }
       return false
     }
 
     var to_fd : FileDescriptor? = nil
-    var openError : Int32 = 0
+    var openError = Errno(rawValue: 0)
     if !dne {
       /* overwrite existing destination file */
       do {
         to_fd = try FileDescriptor.open(topp, .writeOnly, options: [.truncate])
       } catch {
-        openError = errcode(error)
+        openError = errnox(error)
       }
 
       /*
@@ -232,7 +232,7 @@ extension cp {
         to_fd = try FileDescriptor.open(topp, .writeOnly, options: [.create, .truncate],
                                         permissions: fs.permissions.subtracting([.setUserID, .setGroupID]))
       } catch {
-        openError = errcode(error)
+        openError = errnox(error)
       }
     }
     guard let to_fd else {
@@ -256,7 +256,7 @@ extension cp {
     do {
       to_stat = try to_fd.stat()
     } catch {
-      warnc(errcode(error), topp.string)
+      warnc(errnox(error), topp.string)
       try? to_fd.close()
       return true
     }
@@ -267,7 +267,7 @@ extension cp {
         try to_fd.setPermissions(FilePermissions(rawValue: mode.rawValue & ~0o077))
       } catch {
         if error.code != EPERM { /* we have write access but do not own the file */
-          warnc(error.code, "\(topp): fchmod failed")
+          warnc(error, "\(topp): fchmod failed")
         }
         mode = []
       }
@@ -296,29 +296,29 @@ extension cp {
       }
       if let cpfs = copyfile_state_alloc() {
         let ret = fcopyfile(from_fd.rawValue, to_fd.rawValue, cpfs, cpflags)
-        let e = errno
+        let e = Errno.lastErrnoValue
         copyfile_state_free(cpfs)
         if ret != 0 {
           warnc(e, "\(topp): fcopyfile failed")
           rval = true
         }
       } else {
-        warnc(errno, "\(topp): copyfile_state_alloc failed")
+        warn("\(topp): copyfile_state_alloc failed")
         rval = true
       }
     } else {
       var wtotal = 0
       var wcount = 0
-      var copyError : Int32 = 0
-      repeat {
-        (wcount, copyError) = copy_fallback(from_fd, to_fd)
-        wtotal += max(wcount, 0)
-        if info.withLock({ let was = $0; $0 = false; return was }) {
-          print(progress(entp.path, topp.string, wtotal, Int(fs.size)), to: &stderr)
-        }
-      } while wcount > 0
-      if wcount < 0 {
-        warnc(copyError, entp.path)
+      do {
+        repeat {
+          wcount = try copy_fallback(from_fd, to_fd)
+          wtotal += wcount
+          if info.withLock({ let was = $0; $0 = false; return was }) {
+            print(progress(entp.path, topp.string, wtotal, Int(fs.size)), to: &stderr)
+          }
+        } while wcount > 0
+      } catch {
+        warnc(error, entp.path)
         rval = true
       }
     }
@@ -333,13 +333,13 @@ extension cp {
       do {
         try to_fd.setPermissions(mode)
       } catch {
-        warnc(error.code, "\(topp): fchmod failed")
+        warnc(error, "\(topp): fchmod failed")
       }
     }
     /* do these before setfile in case copyfile changes mtime */
     if !options.Xflag && fs.type == .regular { /* skip devices, etc */
       if fcopyfile(from_fd.rawValue, to_fd.rawValue, nil, UInt32(COPYFILE_XATTR)) < 0 {
-        warnc(errno, "\(entp.path): could not copy extended attributes to \(topp)")
+        warn("\(entp.path): could not copy extended attributes to \(topp)")
         rval = true
       }
     }
@@ -350,14 +350,14 @@ extension cp {
 
     /* If this ACL denies writeattr then setfile will fail... */
     if options.pflag && fcopyfile(from_fd.rawValue, to_fd.rawValue, nil, UInt32(COPYFILE_ACL)) < 0 {
-      warnc(errno, "\(entp.path): could not copy ACL to \(topp)")
+      warn("\(entp.path): could not copy ACL to \(topp)")
       rval = true
     }
 
     do {
       try to_fd.close()
     } catch {
-      warnc(errcode(error), topp.string)
+      warnc(errnox(error), topp.string)
       rval = true
     }
 
@@ -377,27 +377,27 @@ extension cp {
     do {
       llink = try readlink(p.path)
     } catch {
-      warnc(error.code, "readlink: \(p.path)")
+      warnc(error, "readlink: \(p.path)")
       return true
     }
     if exists {
       do {
         try target.removeFile()
       } catch {
-        warnc(error.code, "unlink: \(target)")
+        warnc(error, "unlink: \(target)")
         return true
       }
     }
     do {
       try target.createSymbolicLink(to: FilePath(llink))
     } catch {
-      warnc(error.code, "symlink: \(llink)")
+      warnc(error, "symlink: \(llink)")
       return true
     }
 
     if !options.Xflag {
       if copyfile(p.path, target.string, nil, UInt32(COPYFILE_XATTR | COPYFILE_NOFOLLOW)) < 0 {
-        warnc(errno, "\(p.path): could not copy extended attributes to \(target)")
+        warn("\(p.path): could not copy extended attributes to \(target)")
         return true
       }
     }
@@ -417,12 +417,12 @@ extension cp {
       do {
         try target.removeFile()
       } catch {
-        warnc(error.code, "unlink: \(target)")
+        warnc(error, "unlink: \(target)")
         return true
       }
     }
     if mkfifo(target.string, from_stat.permissions.rawValue) != 0 {
-      warnc(errno, "mkfifo: \(target)")
+      warn("mkfifo: \(target)")
       return true
     }
     return options.pflag ? setfile(from_stat, nil, target) : false
@@ -439,14 +439,14 @@ extension cp {
       do {
         try target.removeFile()
       } catch {
-        warnc(error.code, "unlink: \(target)")
+        warnc(error.errno, "unlink: \(target)")
         return true
       }
     }
     // mknod needs the type of the node as well as its permissions
     let type = mode_t(from_stat.type == .blockSpecial ? S_IFBLK : S_IFCHR)
     if mknod(target.string, type | from_stat.permissions.rawValue, Int32(from_stat.specialDeviceID.rawValue)) != 0 {
-      warnc(errno, "mknod: \(target)")
+      warn("mknod: \(target)")
       return true
     }
     return options.pflag ? setfile(from_stat, nil, target) : false
@@ -469,7 +469,7 @@ extension cp {
         try target.setTimes(modified: modified, accessed: accessed, followTargetSymlink: !islink)
       }
     } catch {
-      warnc(error.code, "utimensat: \(target)")
+      warnc(error.errno, "utimensat: \(target)")
       rval = true
     }
 
@@ -487,18 +487,20 @@ extension cp {
      * chown.  If chown fails, lose setuid/setgid bits.
      */
     if ts == nil || fs.userID != ts!.userID || fs.groupID != ts!.groupID {
-      var chownError : Int32 = 0
+      var chownError : Errno? = nil
       if let fd {
-        if fchown(fd.rawValue, fs.userID.rawValue, fs.groupID.rawValue) != 0 { chownError = errno }
+        if fchown(fd.rawValue, fs.userID.rawValue, fs.groupID.rawValue) != 0 {
+          chownError = Errno.lastErrnoValue 
+        }
       } else {
         do {
           try target.setOwner(user: fs.userID, group: fs.groupID, followTargetSymlink: !islink)
         } catch {
-          chownError = error.code
+          chownError = error.errno
         }
       }
-      if chownError != 0 {
-        if chownError != EPERM {
+      if let chownError {
+        if chownError != .permissionDenied {
           warnc(chownError, "\(c)chown: \(target)")
           rval = true
         }
@@ -514,20 +516,20 @@ extension cp {
           try target.setPermissions(fsmode, followTargetSymlink: !islink)
         }
       } catch {
-        warnc(error.code, "\(c)chmod: \(target)")
+        warnc(error.errno, "\(c)chmod: \(target)")
         rval = true
       }
     }
 
     if !options.Nflag && (ts == nil || fs.flags != ts!.flags) {
-      var flagsError : Int32 = 0
+      var flagsError : Errno? = nil
       if let fd {
-        do { try fd.setFlags(fs.flags) } catch { flagsError = error.code }
+        do { try fd.setFlags(fs.flags) } catch { flagsError = error.errno }
       } else {
         do {
           try target.setFlags(fs.flags, followTargetSymlink: !islink)
         } catch {
-          flagsError = error.code
+          flagsError = error.errno
         }
       }
       /*
@@ -537,7 +539,7 @@ extension cp {
        * flags and we were trying to *remove* flags on a file
        * that we copied, i.e., that we didn't create.)
        */
-      if flagsError != 0 && ((flagsError != EPERM && flagsError != EOPNOTSUPP) || fs.flags.rawValue != 0) {
+      if let flagsError, ((flagsError != .permissionDenied && flagsError != .notSupported) || fs.flags.rawValue != 0) {
         warnc(flagsError, "chflags: \(target)")
         rval = true
       }

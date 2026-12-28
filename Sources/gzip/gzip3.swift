@@ -141,7 +141,7 @@ extension gzip {
 
     copyAttributes(from: inx, to: out)
     clearTypeAndCreator(out)
-    copymodes(out, isb, outfile)
+    try? copymodes(out, isb, outfile)
     remove_file = nil
     _ = closeFile(inx)
     if closeFile(out) == -1 {
@@ -309,7 +309,7 @@ extension gzip {
         let z = s_zstate.zdopen(self, input)
         size = sizes(z.zuncompress(output, []))
         _ = z.zclose()
-        if z.error != 0 {
+        if z.error.rawValue != 0 {
           maybe_warn("failed infile", z.error)
           if !options.cflag {
             removeFile(outfile)
@@ -410,7 +410,7 @@ extension gzip {
       removeFile(outfile)
       return -1
     }
-    copymodes(ofd, isb, outfile)
+    try? copymodes(ofd, isb, outfile)
     remove_file = nil
     _ = closeFile(ofd)
     unlink_input(file, isb)

@@ -209,14 +209,14 @@ let info = Mutex<Bool>(false)
     }
 
     if options.cflag && options.Xflag {
-      errx(1, "the -c and -X options may not be specified together")
+      throw CmdErr(1, "the -c and -X options may not be specified together")
     }
 
     if options.Rflag && options.rflag {
-      errx(1, "the -R and -r options may not be specified together")
+      throw CmdErr(1, "the -R and -r options may not be specified together")
     }
     if options.lflag && options.sflag {
-      errx(1, "the -l and -s options may not be specified together")
+      throw CmdErr(1, "the -l and -s options may not be specified together")
     }
     if options.rflag {
       options.Rflag = true
@@ -276,7 +276,7 @@ let info = Mutex<Bool>(false)
       to_stat = try options.to_path.stat(followTargetSymlink: true)
     } catch(let e) {
       if e.rawValue != ENOENT {
-        warnc(e.rawValue, options.to_path.string)
+        warnc(e, options.to_path.string)
         throw CmdErr(1, "")
       }
     }
@@ -285,7 +285,7 @@ let info = Mutex<Bool>(false)
        * Case (1).  Target is not a directory.
        */
       if options.args.count > 1 {
-        warnc(ENOTDIR, options.to_path.string)
+        warnc(Errno.notDirectory, options.to_path.string)
         throw CmdErr(1, "")
       }
 
@@ -315,7 +315,7 @@ let info = Mutex<Bool>(false)
       }
 
       if options.have_trailing_slash && type == .FILE_TO_FILE {
-        warnc(to_stat == nil ? ENOENT : ENOTDIR, options.to_path.string)
+        warnc(to_stat == nil ? Errno.noSuchFileOrDirectory : Errno.notDirectory, options.to_path.string)
         throw CmdErr(1, "")
       }
     } else {
@@ -363,7 +363,7 @@ let info = Mutex<Bool>(false)
     do {
       ftsp = try FTSWalker(path: argv, options: options.fts_options, sort: nil)
     } catch {
-      warnc(error.code, "fts_open")
+      warnc(error, "fts_open")
       return true
     }
 
@@ -373,7 +373,7 @@ let info = Mutex<Bool>(false)
       var badcp = false
       switch curr.info {
         case .NS, .DNR, .ERR:
-          warnc(curr.errno.code, curr.path)
+          warnc(curr.errno, curr.path)
           rval = true
           continue
         case .DC:			/* Warn, continue. */
@@ -522,7 +522,7 @@ let info = Mutex<Bool>(false)
           }
           /* setfile will fail if writeattr is denied */
           if copyfile(curr.path, target.string, nil, UInt32(COPYFILE_ACL)) < 0 {
-            warnc(errno, "\(curr.path): unable to copy ACL to \(target)")
+            warnc(Errno.lastErrnoValue, "\(curr.path): unable to copy ACL to \(target)")
             rval = true
           }
         } else {
@@ -531,7 +531,7 @@ let info = Mutex<Bool>(false)
             do {
               try target.setPermissions(FilePermissions(rawValue: mode & mask), followTargetSymlink: true)
             } catch {
-              warnc(error.code, "chmod: \(target)")
+              warnc(error, "chmod: \(target)")
               rval = true
             }
           }
@@ -597,7 +597,7 @@ let info = Mutex<Bool>(false)
             do {
               try target.makeDirectory(mode)
             } catch {
-              warnc(error.code, target.string)
+              warnc(error, target.string)
               curr.setAction(.SKIP)
               badcp = true
               rval = true
@@ -615,7 +615,7 @@ let info = Mutex<Bool>(false)
                 root_stat = try target.stat(followTargetSymlink: true)
                 rootIsCreated = true
               } catch {
-                warnc(error.rawValue, target.string)
+                warnc(error, target.string)
                 curr.setAction(.SKIP)
                 badcp = true
                 rval = true
@@ -624,7 +624,7 @@ let info = Mutex<Bool>(false)
             }
 
           } else if to_stat?.type != .directory {
-            warnc(ENOTDIR, target.string)
+            warnc(Errno.notDirectory, target.string)
             curr.setAction(.SKIP)
             badcp = true
             rval = true
@@ -638,7 +638,7 @@ let info = Mutex<Bool>(false)
           curr.number = (options.pflag || dne) ? 1 : 0
           if !options.Xflag {
             if copyfile(curr.path, target.string, nil, UInt32(COPYFILE_XATTR)) < 0 {
-              warnc(errno, "\(curr.path): unable to copy extended attributes to \(target)")
+              warnc(Errno.lastErrnoValue, "\(curr.path): unable to copy extended attributes to \(target)")
               badcp = true
               rval = true
             }

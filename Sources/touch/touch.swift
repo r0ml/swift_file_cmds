@@ -59,14 +59,14 @@ import CMigration
     while let (k,v) = try go.getopt() {
       switch k {
         case "A":
-          options.Aflag = timeoffset(v)
+          options.Aflag = try timeoffset(v)
         case "a":
           options.aflag = true
         case "c":
           options.cflag = true
         case "d":
           options.timeset = true
-          options.ts = timePair(stime_darg(v))
+          options.ts = try timePair(stime_darg(v))
         case "f":
           /* No-op for compatibility. */
           break
@@ -77,10 +77,10 @@ import CMigration
           options.mflag = true
         case "r":
           options.timeset = true
-          options.ts = timePair(stime_file(v))
+          options.ts = try timePair(stime_file(v))
         case "t":
           options.timeset = true
-          options.ts = timePair(stime_arg1(v))
+          options.ts = try timePair(stime_arg1(v))
         default:
           throw CmdErr(1)
       }
@@ -117,7 +117,7 @@ import CMigration
         let p = options.args[0]
         if (p.utf8.count == 8 || p.utf8.count == 10) && p.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
           options.timeset = true
-          options.ts = timePair(stime_arg2(p, p.utf8.count == 10))
+          options.ts = try timePair(stime_arg2(p, p.utf8.count == 10))
           options.args.removeFirst()
         }
       }
@@ -154,7 +154,7 @@ import CMigration
       } catch {
         if error.rawValue != Errno.noSuchFileOrDirectory.rawValue {
           rval = true
-          warnc(error.rawValue, argv)
+          warnc(error, argv)
           continue
         }
         if options.cflag {
@@ -167,9 +167,17 @@ import CMigration
                                            permissions: FilePermissions(rawValue: 0o666))
           defer { try? fd.close() }
           sb = try fd.stat()
-        } catch {
+        } catch(let e as Errno) {
           rval = true
-          warnc((error as? Errno)?.rawValue ?? (error as? POSIXErrno)?.code ?? Errno.ioError.rawValue, argv)
+          warnc(e, argv)
+          continue
+        } catch(let e as POSIXErrno) {
+        rval = true
+        warnc(e, argv)
+        continue
+        } catch {
+          warnc(Errno.ioError, argv)
+          rval = true
           continue
         }
 
@@ -198,7 +206,7 @@ import CMigration
         try path.setTimes(modified: ts.1, accessed: ts.0, followTargetSymlink: !options.atflag)
       } catch {
         rval = true
-        warnc(error.code, argv)
+        warnc(error, argv)
       }
     }
     if rval {
@@ -220,8 +228,8 @@ import CMigration
   }
 
   /// The current time as calendar fields in the local time zone.
-  func localNow() -> POSIXtime {
-    guard let t = POSIXtime(local: DateTime()) else { err(1, "localtime") }
+  func localNow() throws(CmdErr) -> POSIXtime {
+    guard let t = POSIXtime(local: DateTime()) else { throw CmdErr(1, "localtime") }
     return t
   }
 
@@ -232,9 +240,9 @@ import CMigration
     return utc ? t.normalizeUTC() : t.normalizeLocal()
   }
 
-  func stime_arg1(_ argx : String) -> (DateTime, DateTime) {
+  func stime_arg1(_ argx : String) throws(CmdErr) -> (DateTime, DateTime) {
     var arg = argx
-    var t = localNow()
+    var t = try localNow()
 
     /* [[CC]YY]MMDDhhmm[.SS] */
 
@@ -246,7 +254,7 @@ import CMigration
         t.second = atoi2(pp, &i)
         arg = String(arg[..<p])
       } else {
-        errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
+        throw CmdErr(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
       }
     }
     let b = Array(arg.utf8)
@@ -261,7 +269,7 @@ import CMigration
       case 8:       /* MMDDhhmm */
         break
       default:
-        errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
+        throw CmdErr(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
     }
     t.month = atoi2(b, &i)
     t.day = atoi2(b, &i)
@@ -269,15 +277,15 @@ import CMigration
     t.minute = atoi2(b, &i)
 
     guard let when = instant(t) else {
-      errx(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
+      throw CmdErr(1, "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]")
     }
     return (when, when)
   }
 
-  func stime_arg2(_ arg : String, _ year : Bool) -> (DateTime, DateTime) {
+  func stime_arg2(_ arg : String, _ year : Bool) throws(CmdErr) -> (DateTime, DateTime) {
     let b = Array(arg.utf8)
     var i = 0
-    var t = localNow()
+    var t = try localNow()
     t.month = atoi2(b, &i)    /* MMDDhhmm[yy] */
     t.day = atoi2(b, &i)
     t.hour = atoi2(b, &i)
@@ -288,20 +296,20 @@ import CMigration
     }
 
     guard let when = instant(t) else {
-      errx(1, "out of range or illegal time specification: MMDDhhmm[yy]")
+      throw CmdErr(1, "out of range or illegal time specification: MMDDhhmm[yy]")
     }
     return (when, when)
   }
 
-  func stime_darg(_ arg : String) -> (DateTime, DateTime) {
+  func stime_darg(_ arg : String) throws(CmdErr) -> (DateTime, DateTime) {
     let bad = "out of range or illegal time specification: YYYY-MM-DDThh:mm:SS[.frac][tz]"
 
     /* there must be two colons */
-    guard arg.filter({ $0 == ":" }).count >= 2 else { errx(1, bad) }
+    guard arg.filter({ $0 == ":" }).count >= 2 else { throw CmdErr(1, bad) }
 
     let fmt = arg.contains("T") ? "%Y-%m-%dT%H:%M:%S" : "%Y-%m-%d %H:%M:%S"
     guard let (parsed, rest) = POSIXtime.parse(arg, format: fmt, base: POSIXtime(year: 1970, month: 1, day: 1)) else {
-      errx(1, bad)
+      throw CmdErr(1, bad)
     }
     var remainder = rest
     var nanoseconds = 0
@@ -310,7 +318,7 @@ import CMigration
     if remainder.first == "." || remainder.first == "," {
       remainder = remainder.dropFirst()
       let digits = remainder.prefix { $0 >= "0" && $0 <= "9" }
-      if digits.isEmpty { errx(1, bad) }
+      if digits.isEmpty { throw CmdErr(1, bad) }
       // only nine digits count
       let nine = (digits.prefix(9) + String(repeating: "0", count: max(0, 9 - digits.count)))
       nanoseconds = Int(nine) ?? 0
@@ -322,13 +330,13 @@ import CMigration
       isutc = true
       remainder = ""
     }
-    guard remainder.isEmpty, var when = instant(parsed, utc: isutc) else { errx(1, bad) }
+    guard remainder.isEmpty, var when = instant(parsed, utc: isutc) else { throw CmdErr(1, bad) }
     when.nanosecs = nanoseconds
     return (when, when)
   }
 
   /* Calculate a time offset in seconds, given an arg of the format [-]HHMMSS. */
-  func timeoffset(_ argx : String) -> Int {
+  func timeoffset(_ argx : String) throws(CmdErr) -> Int {
     var arg = Array(argx.utf8)
     var offset = 0
     let isneg = arg.first == UInt8(ascii: "-")
@@ -347,18 +355,17 @@ import CMigration
       case 2:          /* SS */
         offset = atoi2(arg, &i)
       default:         /* invalid */
-        errx(1, "Invalid offset spec, must be [-][[HH]MM]SS")
+        throw CmdErr(1, "Invalid offset spec, must be [-][[HH]MM]SS")
     }
     return isneg ? -offset : offset
   }
 
-  func stime_file(_ fname : String) -> (DateTime, DateTime) {
+  func stime_file(_ fname : String) throws(CmdErr) -> (DateTime, DateTime) {
     do {
       let sb = try FilePath(fname).stat(followTargetSymlink: true)
       return (DateTime(sb.st_atim), DateTime(sb.st_mtim))
     } catch {
-      warnc(error.rawValue, fname)
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno(error, reason: fname))
     }
   }
 

@@ -26,21 +26,6 @@ struct NodeStat {
   var modified : (seconds : Int, nanoseconds : Int)
 }
 
-enum NodeLookup {
-  case found(NodeStat)
-  case failed(Int32)
-
-  var stat : NodeStat? {
-    if case .found(let s) = self { return s }
-    return nil
-  }
-
-  var failure : Int32 {
-    if case .failed(let e) = self { return e }
-    return 0
-  }
-}
-
 private func makeNodeStat(_ sb : Stat) -> NodeStat {
   let kind : NodeKind = sb.type == .regular ? .regular : sb.type == .directory ? .directory :
                         sb.type == .symbolicLink ? .symlink : .other
@@ -52,63 +37,51 @@ private func makeNodeStat(_ sb : Stat) -> NodeStat {
 }
 
 /// What is at `path`, following a symbolic link if `followLinks`.
-func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
-  do {
-    return .found(makeNodeStat(try Stat(for: path, followTargetSymlink: followLinks)))
-  } catch {
-    return .failed(error.code)
-  }
+func lookupNode(_ path : String, followLinks : Bool) throws(POSIXErrno) -> NodeStat {
+  return makeNodeStat(try Stat(for: path, followTargetSymlink: followLinks))
 }
 
 /// What the open descriptor `fd` is on.
-func lookupDescriptor(_ fd : Int32) -> NodeLookup {
-  do {
-    return .found(makeNodeStat(try Stat(for: FileDescriptor(rawValue: fd))))
-  } catch {
-    return .failed(error.code)
-  }
+func lookupDescriptor(_ fd : Int32) throws(POSIXErrno) -> NodeStat {
+    return makeNodeStat(try Stat(for: FileDescriptor(rawValue: fd)))
 }
 
-private func result(_ body : () throws -> Void) -> Int32 {
-  do { try body(); return 0 } catch { return (error as? POSIXErrno)?.code ?? Errno.ioError.rawValue }
-}
+func unlinkPath(_ path : String) throws(POSIXErrno) { try FilePath(path).removeFile() } 
+func removeEmptyDirectory(_ path : String) throws(POSIXErrno) { try FilePath(path).removeDirectory() } 
+func renamePath(_ from : String, to : String) throws(POSIXErrno) { try FilePath(from).rename(to: FilePath(to)) } 
 
-func unlinkPath(_ path : String) -> Int32 { result { try FilePath(path).removeFile() } }
-func removeEmptyDirectory(_ path : String) -> Int32 { result { try FilePath(path).removeDirectory() } }
-func renamePath(_ from : String, to : String) -> Int32 { result { try FilePath(from).rename(to: FilePath(to)) } }
-
-func makeDirectory(_ path : String, mode : UInt32) -> Int32 {
-  result { try FilePath(path).makeDirectory(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode))) }
+func makeDirectory(_ path : String, mode : UInt32) throws(POSIXErrno) {
+  try FilePath(path).makeDirectory(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode))) 
 }
 
 /// The owner and group of the file at `path` (following a link); `NO_ID` leaves one as it is.
-func changeOwner(_ path : String, uid : UInt32, gid : UInt32) -> Int32 {
-  result { try FilePath(path).setOwner(user: UserID(uid), group: GroupID(gid), followTargetSymlink: true) }
+func changeOwner(_ path : String, uid : UInt32, gid : UInt32) throws(POSIXErrno) {
+  try FilePath(path).setOwner(user: UserID(uid), group: GroupID(gid), followTargetSymlink: true)
 }
 
-func changeMode(_ path : String, mode : UInt32) -> Int32 {
-  result { try FilePath(path).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)), followTargetSymlink: true) }
+func changeMode(_ path : String, mode : UInt32) throws(POSIXErrno) {
+  try FilePath(path).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)), followTargetSymlink: true)
 }
 
-func changeMode(_ fd : Int32, mode : UInt32) -> Int32 {
-  result { try FileDescriptor(rawValue: fd).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode))) }
+func changeMode(_ fd : Int32, mode : UInt32) throws(POSIXErrno) {
+  try FileDescriptor(rawValue: fd).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)))
 }
 
-func changeFlags(_ path : String, flags : UInt32) -> Int32 {
-  result { try FilePath(path).setFlags(FileFlags(rawValue: flags), followTargetSymlink: true) }
+func changeFlags(_ path : String, flags : UInt32) throws(POSIXErrno) {
+  try FilePath(path).setFlags(FileFlags(rawValue: flags), followTargetSymlink: true)
 }
 
-func changeFlags(_ fd : Int32, flags : UInt32) -> Int32 {
-  result { try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags)) }
+func changeFlags(_ fd : Int32, flags : UInt32) throws(POSIXErrno) {
+  try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags))
 }
 
-func setTimes(_ path : String, accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int)) -> Int32 {
+func setTimes(_ path : String, accessed : (seconds : Int, nanoseconds : Int), modified : (seconds : Int, nanoseconds : Int)) throws(POSIXErrno) {
   func time(_ t : (seconds : Int, nanoseconds : Int)) -> FileTime {
     var d = DateTime(t.seconds)
     d.nanosecs = t.nanoseconds
     return .time(d)
   }
-  return result { try FilePath(path).setTimes(modified: time(modified), accessed: time(accessed), followTargetSymlink: true) }
+  try FilePath(path).setTimes(modified: time(modified), accessed: time(accessed), followTargetSymlink: true) 
 }
 
 /// The canonical path of `path`.

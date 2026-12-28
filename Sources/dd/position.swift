@@ -39,7 +39,7 @@
 import CMigration
 
 extension Copier {
-  func seek_offset(_ io : IO) -> Int64 {
+  func seek_offset(_ io : IO) throws(CmdErr) -> Int64 {
     let n = io.offset
     let sz = io.dbsz
 
@@ -51,9 +51,9 @@ extension Copier {
      * Bail out if the calculation of a file offset would overflow.
      */
     if !io.flags.contains(.ISCHR) && (n < 0 || n > Int.max / sz) {
-      errx(1, "seek offsets cannot be larger than \(Int.max)")
+      throw CmdErr(1, "seek offsets cannot be larger than \(Int.max)")
     } else if io.flags.contains(.ISCHR) && n > 0 && UInt(n) > UInt.max / UInt(sz) {
-      errx(1, "seek offsets cannot be larger than \(UInt.max)")
+      throw CmdErr(1, "seek offsets cannot be larger than \(UInt.max)")
     }
 
     return Int64(truncatingIfNeeded: UInt(bitPattern: n) &* UInt(sz))
@@ -65,20 +65,20 @@ extension Copier {
    * Seeking past the end of file can cause null blocks to be written to the
    * output.
    */
-  func pos_in() {
+  func pos_in() throws(CmdErr) {
     /* If known to be seekable, try to seek on it. */
     if inx.flags.contains(.ISSEEK) {
       do {
-        _ = try inx.fd.seek(offset: seek_offset(inx), from: .current)
+        try inx.fd.seek(offset: seek_offset(inx), from: .current)
       } catch {
-        die(error, inx.displayName("stdin"))
+        try die((error as? Errno) ?? .ioError, inx.displayName("stdin"))
       }
       return
     }
 
     /* Don't try to read a really weird amount (like negative). */
     if inx.offset < 0 {
-      errx(1, "iseek/skip: illegal offset")
+      throw CmdErr(1, "iseek/skip: illegal offset")
     }
 
     /*
@@ -118,7 +118,7 @@ extension Copier {
           filesCount -= 1
           continue
         }
-        errx(1, "skip reached end of input")
+        throw CmdErr(1, "skip reached end of input")
       }
 
       /*
@@ -128,17 +128,17 @@ extension Copier {
        */
       if flags.contains(.C_NOERROR) {
         if !warned {
-          warnc(failure?.rawValue ?? EIO, inx.displayName("stdin"))
+          warnc(failure ?? .ioError, inx.displayName("stdin"))
           warned = true
           stats.summary()
         }
         continue
       }
-      die(failure ?? .ioError, inx.displayName("stdin"))
+      try die(failure ?? .ioError, inx.displayName("stdin"))
     }
   }
 
-  func pos_out() {
+  func pos_out() throws(CmdErr) {
     /*
      * If not a tape, try seeking on the file.  Seeking on a pipe is
      * going to fail, but don't protect the user -- they shouldn't
@@ -150,7 +150,7 @@ extension Copier {
       } catch {
         // seeking a pipe fails, and that is the user's problem
         if !out.flags.contains(.ISPIPE) {
-          die(error, out.displayName("stdout"))
+          try die(error, out.displayName("stdout"))
         }
       }
       return
@@ -158,7 +158,7 @@ extension Copier {
 
     /* Don't try to read a really weird amount (like negative). */
     if out.offset < 0 {
-      errx(1, "oseek/seek: illegal offset")
+      throw CmdErr(1, "oseek/seek: illegal offset")
     }
 
     /* Read it. */
@@ -171,7 +171,7 @@ extension Copier {
           continue
         }
       } catch {
-        die(error, out.displayName("stdout"))
+        try die(error, out.displayName("stdout"))
       }
 
       /* If no read, then write zeros for the rest of the seek. */
@@ -181,10 +181,10 @@ extension Copier {
         do {
           let n = try out.fd.writeSome(zeros[...])
           if n != out.dbsz {
-            errx(1, "\(out.displayName("stdout")): write failure")
+            throw CmdErr(1, "\(out.displayName("stdout")): write failure")
           }
         } catch {
-          die(error, out.displayName("stdout"))
+          try die(error, out.displayName("stdout"))
         }
       }
       break

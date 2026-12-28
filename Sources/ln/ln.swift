@@ -128,13 +128,11 @@ import CMigration
        * We were asked not to follow symlinks, but found one at
        * the target--simulate "not a directory" error
        */
-      warnc(Errno.notDirectory.rawValue, targetdir)
-      exit(1)
+      throw CmdErr(1, errno:  POSIXErrno(Errno.notDirectory, reason: targetdir))
     }
     switch lookupNode(targetdir, followLinks: true) {
       case .failed(let e):
-        warnc(e, targetdir)
-        exit(1)
+        throw CmdErr(1, errno: e.with(reason: targetdir))
       case .found(let fm):
         if !fm.isDirectory { quitWithUsage() }
     }
@@ -142,7 +140,7 @@ import CMigration
     for argv in options.args {
       exitval |= linkit(argv, targetdir, true)
     }
-    exit(Int(exitval))
+    throw CmdErr(Int(exitval), "")
   }
 
   /// What `basename(3)` makes of `path`.
@@ -212,7 +210,7 @@ import CMigration
         case .found(let sb):
           /* Only symbolic links to directories. */
           if sb.isDirectory {
-            warnc(Errno.isDirectory.rawValue, source)
+            warnc(Errno.isDirectory, source)
             return 1
           }
       }
@@ -227,7 +225,7 @@ import CMigration
                           (!options.hflag && lookupNode(target, followLinks: true).info?.isDirectory == true)) {
       let path = target + "/" + basename(source)
       if source.utf8.count >= PATH_MAX || path.utf8.count >= PATH_MAX {
-        warnc(Errno.fileNameTooLong.rawValue, source)
+        warnc(Errno.fileNameTooLong, source)
         return 1
       }
       target = path
@@ -272,15 +270,17 @@ import CMigration
      */
     if options.fflag, let sb = existing {
       if options.Fflag && sb.isDirectory {
-        let e = removeEmptyDirectory(target)
-        if e != 0 {
-          warnc(e, target)
+        do {
+          try removeEmptyDirectory(target)
+        } catch {
+          warnc(error, target)
           return 1
         }
       } else {
-        let e = unlinkNode(target)
-        if e != 0 {
-          warnc(e, target)
+        do {
+          try unlinkNode(target)
+        } catch {
+          warnc(error, target)
           return 1
         }
       }
@@ -296,25 +296,28 @@ import CMigration
       }
 
       if options.Fflag && sb.isDirectory {
-        let e = removeEmptyDirectory(target)
-        if e != 0 {
-          warnc(e, target)
+        do {
+          try removeEmptyDirectory(target)
+        } catch {
+          warnc(error, target)
           return 1
         }
       } else {
-        let e = unlinkNode(target)
-        if e != 0 {
-          warnc(e, target)
+        do {
+          try unlinkNode(target)
+        } catch {
+          warnc(error, target)
           return 1
         }
       }
     }
 
     /* Attempt the link. */
-    let failure = options.sflag ? makeSymlink(source, at: target) :
-                                  makeHardLink(source, at: target, followLinks: !options.Pflag)
-    if failure != 0 {
-      warnc(failure, target)
+    do {
+      try options.sflag ? makeSymlink(source, at: target) :
+      makeHardLink(source, at: target, followLinks: !options.Pflag)
+    } catch {
+      warnc(error, target)
       return 1
     }
     if options.vflag {
@@ -338,7 +341,7 @@ struct NodeInfo {
 
 enum NodeLookup {
   case found(NodeInfo)
-  case failed(Int32)
+  case failed(POSIXErrno)
 
   var info : NodeInfo? {
     if case .found(let i) = self { return i }
@@ -353,16 +356,16 @@ func lookupNode(_ path : String, followLinks : Bool) -> NodeLookup {
     return .found(NodeInfo(isDirectory: sb.type == .directory, isSymlink: sb.type == .symbolicLink,
                            device: Int64(sb.deviceID.rawValue), inode: UInt64(sb.inode.rawValue)))
   } catch {
-    return .failed(error.code)
+    return .failed(error)
   }
 }
 
 /// Removes the file or link at `path`; 0, or the error number.
-func unlinkNode(_ path : String) -> Int32 {
-  do { try FilePath(path).removeFile(); return 0 } catch { return error.code }
+func unlinkNode(_ path : String) throws(POSIXErrno) {
+  try FilePath(path).removeFile()
 }
 
 /// Removes the empty directory at `path`; 0, or the error number.
-func removeEmptyDirectory(_ path : String) -> Int32 {
-  do { try FilePath(path).removeDirectory(); return 0 } catch { return error.code }
+func removeEmptyDirectory(_ path : String) throws(POSIXErrno) {
+  try FilePath(path).removeDirectory()
 }

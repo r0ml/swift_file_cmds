@@ -80,29 +80,23 @@ func directoryEntries(_ path : String) -> [String]? {
 }
 
 /// Sets the permissions of the open file.
-func setMode(_ fd : Int32, _ mode : UInt32) -> Int32 {
-  do { try FileDescriptor(rawValue: fd).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode))); return 0 }
-  catch { return error.code }
+func setMode(_ fd : Int32, _ mode : UInt32) throws(POSIXErrno) {
+  try FileDescriptor(rawValue: fd).setPermissions(FilePermissions(rawValue: UInt16(truncatingIfNeeded: mode)))
 }
 
 /// Sets the access and modification times of the open file.
-func setTimes(_ fd : Int32, accessSeconds : Int, accessNanoseconds : Int, modifySeconds : Int, modifyNanoseconds : Int) -> Int32 {
+func setTimes(_ fd : Int32, accessSeconds : Int, accessNanoseconds : Int, modifySeconds : Int, modifyNanoseconds : Int) throws(POSIXErrno) {
   func time(_ seconds : Int, _ nanoseconds : Int) -> FileTime {
     var d = DateTime(seconds)
     d.nanosecs = nanoseconds
     return .time(d)
   }
-  do {
-    try FileDescriptor(rawValue: fd).setTimes(modified: time(modifySeconds, modifyNanoseconds), accessed: time(accessSeconds, accessNanoseconds))
-    return 0
-  } catch {
-    return error.code
-  }
+  try FileDescriptor(rawValue: fd).setTimes(modified: time(modifySeconds, modifyNanoseconds), accessed: time(accessSeconds, accessNanoseconds))
 }
 
 /// Sets the file flags of the open file; 0, or the error number.
-func setFlags(_ fd : Int32, _ flags : UInt32) -> Int32 {
-  do { try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags)); return 0 } catch { return error.code }
+func setFlags(_ fd : Int32, _ flags : UInt32) throws(POSIXErrno) {
+  try FileDescriptor(rawValue: fd).setFlags(FileFlags(rawValue: flags))
 }
 
 // MARK: descriptors

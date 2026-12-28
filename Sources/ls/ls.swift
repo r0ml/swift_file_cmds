@@ -390,7 +390,7 @@ let longOptions : [LongOption] = [
             options.colorflag = .NEVER
           }
           else {
-            errx(2, "unsupported --color value '\(v)' (must be always, auto, or never)")
+            throw CmdErr(2, "unsupported --color value '\(v)' (must be always, auto, or never)")
           }
         case "?":
           fallthrough
@@ -530,14 +530,14 @@ let longOptions : [LongOption] = [
       // don't materialize dataless directories from the cloud
       // (particularly useful when listing recursively)
       if !preventMaterialization() {
-        err(1, "prevent materialization sysctl failed")
+        throw CmdErr(1, "prevent materialization sysctl failed")
       }
     }
 
-    traverse(options.args.isEmpty ? ["."] : options.args, options.fts_options)
+    try traverse(options.args.isEmpty ? ["."] : options.args, options.fts_options)
 
     if r.rval == 0 && !flushStandardOutput() {
-      err(1, "stdout")
+      throw CmdErr(1, "stdout")
     }
 
     exit(r.rval)

@@ -176,9 +176,9 @@ extension gzip {
         sb = found
         break
       }
-      let code = lastError()
+      let code = Errno.lastErrnoValue
       /* lets try <path>.gz if we're decompressing */
-      if options.dflag && !retried && code == Errno.noSuchFileOrDirectory.rawValue {
+      if options.dflag && !retried && code == Errno.noSuchFileOrDirectory {
         path += options.suffixes[0].zipped
         retried = true
         continue

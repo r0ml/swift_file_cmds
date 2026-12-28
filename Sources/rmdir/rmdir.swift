@@ -73,7 +73,7 @@ import CMigration
       do {
         try FilePath(argv).removeDirectory()
       } catch {
-        warnc(error.code, argv)
+        warnc(error, argv)
         errors = true
         continue
       }
@@ -109,7 +109,7 @@ import CMigration
       do {
         try FilePath(name).removeDirectory()
       } catch {
-        warnc(error.code, name)
+        warnc(error, name)
         return true
       }
       if options.vflag {

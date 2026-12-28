@@ -458,7 +458,7 @@ extension gzip {
    * set the owner, mode, flags & utimes using the given file descriptor.
    * file is only used in possible warning messages.
    */
-  func copymodes(_ fd : Int32, _ sbp : FileInfo?, _ file : String) {
+  func copymodes(_ fd : Int32, _ sbp : FileInfo?, _ file : String) throws(CmdErr) {
     /*
      * If we have no info on the input, give this file some
      * default values and return..
@@ -467,34 +467,38 @@ extension gzip {
       setDefaultMode(fd)
       return
     }
-
+    
     /* if the chown fails, remove set-id bits as-per compress(1) */
-    let chownError = setOwner(fd, uid: sb.uid, gid: sb.gid)
-    if chownError != 0 {
-      if chownError != Errno.notPermitted.rawValue {
-        maybe_warn("couldn't fchown: \(file)", chownError)
+    do {
+      try setOwner(fd, uid: sb.uid, gid: sb.gid)
+    } catch {
+      if error != Errno.notPermitted {
+        maybe_warn("couldn't fchown: \(file)", error)
       }
       sb.mode &= ~(UInt32(0o4000) | UInt32(0o2000))
     }
-
+    
     /* we only allow set-id and the 9 normal permission bits */
     sb.mode &= 0o7777
-    let chmodError = setMode(fd, sb.mode)
-    if chmodError != 0 {
-      maybe_warn("couldn't fchmod: \(file)", chmodError)
+    do {
+      try setMode(fd, sb.mode)
+    } catch {
+      maybe_warn("couldn't fchmod: \(file)", error.errno)
     }
-
-    let timesError = setTimes(fd, accessSeconds: sb.accessSeconds, accessNanoseconds: sb.accessNanoseconds,
-                              modifySeconds: sb.modifySeconds, modifyNanoseconds: sb.modifyNanoseconds)
-    if timesError != 0 {
-      maybe_warn("couldn't futimens: \(file)", timesError)
+    
+    do {
+      try setTimes(fd, accessSeconds: sb.accessSeconds, accessNanoseconds: sb.accessNanoseconds,
+                   modifySeconds: sb.modifySeconds, modifyNanoseconds: sb.modifyNanoseconds)
+    } catch {
+      maybe_warn("couldn't futimens: \(file)", error.errno)
     }
 
     /* only try flags if they exist already */
     if sb.flags != 0 {
-      let flagsError = setFlags(fd, sb.flags)
-      if flagsError != 0 {
-        maybe_warn("couldn't fchflags: \(file)", flagsError)
+      do {
+        try setFlags(fd, sb.flags)
+      } catch {
+        maybe_warn("couldn't fchflags: \(file)", error.errno)
       }
     }
   }

@@ -77,7 +77,7 @@ import CMigration
        cat = 1;
        style = DECOMPRESS;
        } else
-       errx(1, "unknown program name");
+       throw CmdErr(1, "unknown program name");
 
        bits = 0;
        */
@@ -86,7 +86,7 @@ import CMigration
           if let b = UInt(v) {
             options.bits = b == 0 ? nil : b
           } else {
-            errx(1, "illegal bit count -- \(v)")
+            throw CmdErr(1, "illegal bit count -- \(v)")
           }
         case "c":
           options.cat = true
@@ -125,7 +125,7 @@ import CMigration
      * The UNIX standard requires that `uncompress -c` be able to have multiple file parameters given.
      */
     if cat && options.style == .COMPRESS && options.args.count > 1 {
-      errx(1, "the -c option permits only a single file argument");
+      throw CmdErr(1, "the -c option permits only a single file argument");
     }
 
     for argv in options.args {
@@ -201,7 +201,7 @@ import CMigration
       do {
         ifp = try FileDescriptor.open(inx, .readOnly)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, inName)
+        warnc((error as? Errno) ?? Errno.ioError, inName)
         return 1
       }
       guard let st = try? inx.stat(followTargetSymlink: true) else {
@@ -220,7 +220,7 @@ import CMigration
       do {
         ofd = try createOutput(out)
       } catch {
-        warnc(error.code, outName)
+        warnc(error, outName)
         closeInput()
         return 1
       }
@@ -232,7 +232,7 @@ import CMigration
     do {
       ofp = try ZStream(ofd, "w", options.bits, closing: out != nil)
     } catch {
-      warnc(error.code, outName)
+      warnc(error, outName)
       if out != nil { try? ofd.close() ; if oreg { try? out?.removeFile() } }
       closeInput()
       return 1
@@ -251,19 +251,19 @@ import CMigration
       do {
         buf = try ifp.readUpToCount(bufferSize)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, inName)
+        warnc((error as? Errno) ?? Errno.ioError, inName)
         return fail()
       }
       if buf.isEmpty { break }
       if ofp.zwrite(buf) == -1 {
-        warnc(ofp.lastError?.code ?? Errno.ioError.rawValue, outName)
+        warnc(ofp.lastError?.errno ?? Errno.ioError, outName)
         return fail()
       }
     }
     closeInput()
 
     if ofp.zclose() == -1 {
-      warnc(ofp.lastError?.code ?? Errno.ioError.rawValue, outName)
+      warnc(ofp.lastError?.errno ?? Errno.ioError, outName)
       if !cat && oreg { try? out?.removeFile() }
       return 1
     }
@@ -280,13 +280,13 @@ import CMigration
           var stderr = FileDescriptor.standardError
           print("\(inName): file would grow; left unmodified", to: &stderr)
         }
-        do { try out.removeFile() } catch { warnc(error.code, outName) }
+        do { try out.removeFile() } catch { warnc(error, outName) }
         return 2
       }
 
       setfile(out, isb)
 
-      do { try inx?.removeFile() } catch { warnc(error.code, inName) }
+      do { try inx?.removeFile() } catch { warnc(error, inName) }
 
       if options.verbose != 0 {
         report(outName, original: Int(isb.size), result: Int(sb.size))
@@ -314,7 +314,7 @@ import CMigration
       do {
         ifd = try FileDescriptor.open(inx, .readOnly)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, inName)
+        warnc((error as? Errno) ?? Errno.ioError, inName)
         return 1
       }
       isb = try? inx.stat(followTargetSymlink: true)
@@ -326,7 +326,7 @@ import CMigration
     do {
       ifp = try ZStream(ifd, "r", options.bits, closing: inx != nil)
     } catch {
-      warnc(error.code, inName)
+      warnc(error, inName)
       if inx != nil { try? ifd.close() }
       return 1
     }
@@ -345,7 +345,7 @@ import CMigration
     do {
       first = try ifp.zread(bufferSize) ?? []
     } catch {
-      warnc(error.code, inName)
+      warnc(error, inName)
       _ = ifp.zclose()
       return 1
     }
@@ -355,7 +355,7 @@ import CMigration
       do {
         ofp = try createOutput(out)
       } catch {
-        warnc(error.code, outName)
+        warnc(error, outName)
         _ = ifp.zclose()
         return 1
       }
@@ -377,20 +377,20 @@ import CMigration
       do {
         try ofp.write(chunk)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, outName)
+        warnc((error as? Errno) ?? Errno.ioError, outName)
         return fail()
       }
       do {
         chunk = try ifp.zread(bufferSize) ?? []
       } catch {
-        warnc(error.code, inName)
+        warnc(error, inName)
         return fail()
       }
     }
 
     if out != nil {
       do { try ofp.close() } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, outName)
+        warnc((error as? Errno) ?? Errno.ioError, outName)
         if !cat && oreg { try? out?.removeFile() }
         _ = ifp.zclose()
         return 1
@@ -401,7 +401,7 @@ import CMigration
     if !cat, let isb, isb.type == .regular, let out, let inx {
       setfile(out, isb)
 
-      do { try inx.removeFile() } catch { warnc(error.code, inName) }
+      do { try inx.removeFile() } catch { warnc(error, inName) }
 
       if options.verbose != 0, let osb = try? out.stat(followTargetSymlink: true) {
         report(outName, original: Int(isb.size), result: Int(osb.size))
@@ -418,7 +418,7 @@ import CMigration
     do {
       try name.setTimes(modified: .time(DateTime(fsx.st_mtim)), accessed: .time(DateTime(fsx.st_atim)))
     } catch {
-      warnc(error.code, "utimensat: \(name)")
+      warnc(error, "utimensat: \(name)")
     }
 
     /*
@@ -431,7 +431,7 @@ import CMigration
       try name.setOwner(user: fsx.userID, group: fsx.groupID)
     } catch {
       if error.code != Errno.notPermitted.rawValue {
-        warnc(error.code, "chown: \(name)")
+        warnc(error, "chown: \(name)")
       }
       permissions.remove([.setUserID, .setGroupID])
     }
@@ -440,7 +440,7 @@ import CMigration
       try name.setPermissions(permissions)
     } catch {
       if error.code != Errno.notSupported.rawValue {
-        warnc(error.code, "chmod: \(name)")
+        warnc(error, "chmod: \(name)")
       }
     }
 
@@ -448,7 +448,7 @@ import CMigration
       try name.setFlags(fsx.flags)
     } catch {
       if error.code != Errno.notSupported.rawValue {
-        warnc(error.code, "chflags: \(name)")
+        warnc(error, "chflags: \(name)")
       }
     }
   }

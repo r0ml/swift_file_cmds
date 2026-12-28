@@ -35,13 +35,13 @@
 
 import CMigration
 
+extension xinstall {
+
 /// Quits after saying what went wrong (the error code `code`, as `errc(3)` does).
-func quit(_ status : Int, _ code : Int32, _ message : String) -> Never {
-  warnc(code, message)
-  exit(status)
+func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr) -> Never {
+  throw CmdErr(status, errno: code.with(reason: message))
 }
 
-extension xinstall {
 
   /// What `basename(3)` makes of `path`.
   func baseName(_ path : String) -> String {
@@ -72,13 +72,14 @@ extension xinstall {
    *  mktemp implementation used mkstemp to avoid mktemp warnings.  We
    *  really do need mktemp semantics here as we will be creating a link.
    */
-  func quiet_mktemp(_ template : String) -> String? {
+  func quiet_mktemp(_ template : String) throws(CmdErr) -> String? {
     let (r, path) = makeTemporaryFile(template)
     guard case .opened(let fd) = r else { return nil }
     closeDescriptor(fd)
-    let e = unlinkPath(path)
-    if e != 0 {
-      quit(EX_OSERR_CODE, e, "unlink \(path)")
+    do {
+      try unlinkPath(path)
+    } catch {
+      try quit(EX_OSERR_CODE, error, "unlink \(path)")
     }
     return path
   }
@@ -88,22 +89,23 @@ extension xinstall {
    *  make a hard link, obeying dorename if set
    *  return the error code on failure, or 0
    */
-  func do_link(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) -> Int32 {
+  func do_link(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws(CmdErr) -> Int32 {
     if let target_sb {
-      guard let tmpl = quiet_mktemp("\(to_name).inst.XXXXXX") else {
-        quit(EX_OSERR_CODE, errnoOfLastFailure(), "\(to_name).inst.XXXXXX: mktemp")
+      guard let tmpl = try quiet_mktemp("\(to_name).inst.XXXXXX") else {
+        try quit(EX_OSERR_CODE, POSIXErrno(Errno.lastErrnoValue), "\(to_name).inst.XXXXXX: mktemp")
       }
       var ret = hardLink(from_name, to: tmpl)
       if ret == 0 {
         if target_sb.kind == .directory {
-          let e = removeEmptyDirectory(to_name)
-          if e != 0 {
-            _ = unlinkPath(tmpl)
-            quit(EX_OSERR_CODE, e, to_name)
+          do {
+            try removeEmptyDirectory(to_name)
+          } catch {
+            try? unlinkPath(tmpl)
+            try quit(EX_OSERR_CODE, error, to_name)
           }
         }
         if target_sb.flags & NOCHANGEBITS != 0 {
-          _ = changeFlags(to_name, flags: target_sb.flags & ~NOCHANGEBITS)
+          try? changeFlags(to_name, flags: target_sb.flags & ~NOCHANGEBITS)
         }
         if options.verbose {
           print("install: link \(from_name) -> \(to_name)")
@@ -114,7 +116,7 @@ extension xinstall {
          * file may still exist when from_name and to_name point
          * to the same file, so unlink it unconditionally.
          */
-        _ = unlinkPath(tmpl)
+        try? unlinkPath(tmpl)
       }
       return ret
     } else {
@@ -129,27 +131,28 @@ extension xinstall {
    * do_symlink --
    *  Make a symbolic link, obeying dorename if set. Exit on failure.
    */
-  func do_symlink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) {
+  func do_symlink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws(CmdErr) {
     if let target_sb {
-      guard let tmpl = quiet_mktemp("\(to_name).inst.XXXXXX") else {
-        quit(EX_OSERR_CODE, errnoOfLastFailure(), "\(to_name).inst.XXXXXX: mktemp")
+      guard let tmpl = try quiet_mktemp("\(to_name).inst.XXXXXX") else {
+        try quit(EX_OSERR_CODE, errnoOfLastFailure(), "\(to_name).inst.XXXXXX: mktemp")
       }
 
       var e = symbolicLink(from_name, at: tmpl)
       if e != 0 {
-        quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(tmpl)")
+        try quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(tmpl)")
       }
 
       if target_sb.kind == .directory {
-        e = removeEmptyDirectory(to_name)
-        if e != 0 {
-          _ = unlinkPath(tmpl)
-          quit(EX_OSERR_CODE, e, to_name)
+        do {
+          try removeEmptyDirectory(to_name)
+        } catch {
+          try? unlinkPath(tmpl)
+          try quit(EX_OSERR_CODE, error, to_name)
         }
       }
 
       if target_sb.flags & NOCHANGEBITS != 0 {
-        _ = changeFlags(to_name, flags: target_sb.flags & ~NOCHANGEBITS)
+        try? changeFlags(to_name, flags: target_sb.flags & ~NOCHANGEBITS)
       }
 
       if options.verbose {
@@ -159,7 +162,7 @@ extension xinstall {
       if e != 0 {
         /* Remove temporary link before exiting. */
         _ = unlinkPath(tmpl)
-        quit(EX_OSERR_CODE, e, "\(to_name): rename")
+        try quit(EX_OSERR_CODE, e, "\(to_name): rename")
       }
     } else {
       if options.verbose {
@@ -167,7 +170,7 @@ extension xinstall {
       }
       let e = symbolicLink(from_name, at: to_name)
       if e != 0 {
-        quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(to_name)")
+        try quit(EX_OSERR_CODE, e, "symlink \(from_name) -> \(to_name)")
       }
     }
   }
@@ -182,12 +185,12 @@ extension xinstall {
       let e = do_link(from_name, to_name, target_sb)
       if e != 0 {
         if options.dolink.contains(.HARD) || e != EXDEV_CODE {
-          quit(EX_OSERR_CODE, e, "link \(from_name) -> \(to_name)")
+          try quit(EX_OSERR_CODE, e, "link \(from_name) -> \(to_name)")
         }
       } else {
         switch lookupNode(to_name, followLinks: true) {
           case .failed(let e):
-            quit(EX_OSERR_CODE, e, "\(to_name): stat")
+            try quit(EX_OSERR_CODE, e, "\(to_name): stat")
           case .found(let to_sb):
             if to_sb.kind == .regular {
               /*
@@ -215,7 +218,7 @@ extension xinstall {
       /* Convert source path to absolute. */
       let r = resolvedPath(from_name)
       guard let src = r.path else {
-        quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
+        try quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
       }
       do_symlink(src, to_name, target_sb)
       /* XXX: src may point outside of destdir */
@@ -235,7 +238,7 @@ extension xinstall {
       /* Resolve pathnames. */
       let r = resolvedPath(from_name)
       guard let src = r.path else {
-        quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
+        try quit(EX_OSERR_CODE, r.error, "\(from_name): realpath")
       }
 
       /*
@@ -248,7 +251,7 @@ extension xinstall {
         /* destination is a file in cwd */
         let rr = resolvedPath(".")
         guard let resolved = rr.path else {
-          quit(EX_OSERR_CODE, rr.error, ".: realpath")
+          try quit(EX_OSERR_CODE, rr.error, ".: realpath")
         }
         dst = resolved == "/" ? "/" : resolved + "/"
       } else if base == String(to_name.dropFirst()) && to_name.utf8.first == 0x2F {
@@ -259,7 +262,7 @@ extension xinstall {
         let dir = dirName(to_name)
         let rr = resolvedPath(dir)
         guard let resolved = rr.path else {
-          quit(EX_OSERR_CODE, rr.error, "\(dir): realpath")
+          try quit(EX_OSERR_CODE, rr.error, "\(dir): realpath")
         }
         dst = resolved
         if dst != "/" { dst += "/" }
@@ -302,7 +305,7 @@ extension xinstall {
    * install --
    *  build a path name and install the file
    */
-  func install(_ from_name : String, _ to_namex : String, _ fset : UInt32, _ flags : IFlags) async {
+  func install(_ from_name : String, _ to_namex : String, _ fset : UInt32, _ flags : IFlags) async throws(CmdErr) {
     var to_name = to_namex
     var from_sb : NodeStat?
     var devnull = false
@@ -318,10 +321,10 @@ extension xinstall {
       if options.dolink.isEmpty {
         switch lookupNode(from_name, followLinks: true) {
           case .failed(let e):
-            quit(EX_OSERR_CODE, e, from_name)
+            try quit(EX_OSERR_CODE, e, from_name)
           case .found(let sb):
             if sb.kind != .regular {
-              quit(EX_OSERR_CODE, EFTYPE_CODE, from_name)
+              try quit(EX_OSERR_CODE, EFTYPE_CODE, from_name)
             }
             from_sb = sb
         }
@@ -340,7 +343,7 @@ extension xinstall {
     }
 
     if to_name.isEmpty {
-      errx(EX_USAGE_CODE, "destination cannot be an empty string")
+      throw CmdErr(EX_USAGE_CODE, "destination cannot be an empty string")
     }
 
     let to_lookup = lookupNode(to_name, followLinks: false)
@@ -353,13 +356,13 @@ extension xinstall {
     }
 
     if let t = to_sb, t.kind != .regular && t.kind != .symlink {
-      quit(EX_CANTCREAT_CODE, EFTYPE_CODE, to_name)
+      try quit(EX_CANTCREAT_CODE, EFTYPE_CODE, to_name)
     }
 
     if !devnull {
       switch openForReading(from_name) {
         case .opened(let fd): from_fd = fd
-        case .failed(let e): quit(EX_OSERR_CODE, e, from_name)
+        case .failed(let e): try quit(EX_OSERR_CODE, e, from_name)
       }
     }
 
@@ -367,7 +370,7 @@ extension xinstall {
     if options.docompare && !options.dostrip, let t = to_sb, t.kind == .regular {
       switch openForReading(to_name) {
         case .opened(let fd): to_fd = fd
-        case .failed(let e): quit(EX_OSERR_CODE, e, to_name)
+        case .failed(let e): try quit(EX_OSERR_CODE, e, to_name)
       }
       if devnull {
         files_match = t.size == 0
@@ -411,24 +414,24 @@ extension xinstall {
             if unlinked, case .opened(let fd) = createNewFile(to_name, mode: options.mode) {
               to_fd = fd
               if options.dostrip {
-                (stripped, digestresult) = await strip(to_name, to_fd, from_name, digestresult)
+                (stripped, digestresult) = try await strip(to_name, to_fd, from_name, digestresult)
               }
               if !stripped {
-                digestresult = copy(from_fd, from_name, to_fd, to_name, Int(from_sb?.size ?? 0))
+                digestresult = try copy(from_fd, from_name, to_fd, to_name, Int(from_sb?.size ?? 0))
               }
               copiedDirectly = true
               break
             }
           }
-          quit(EX_OSERR_CODE, e == EPERM_CODE ? EPERM_CODE : e, tempfile)
+          try quit(EX_OSERR_CODE, e == EPERM_CODE ? EPERM_CODE : e, tempfile)
       }
 
       if !copiedDirectly && !devnull {
         if options.dostrip {
-          (stripped, digestresult) = await strip(tempfile, to_fd, from_name, digestresult)
+          (stripped, digestresult) = try await strip(tempfile, to_fd, from_name, digestresult)
         }
         if !stripped {
-          digestresult = copy(from_fd, from_name, to_fd, tempfile, Int(from_sb?.size ?? 0))
+          digestresult = try copy(from_fd, from_name, to_fd, tempfile, Int(from_sb?.size ?? 0))
         }
       }
     }
@@ -436,7 +439,7 @@ extension xinstall {
     if !copiedDirectly {
       if options.dostrip {
         if !stripped {
-          (_, digestresult) = await strip(tempfile, to_fd, nil, digestresult)
+          (_, digestresult) = try await strip(tempfile, to_fd, nil, digestresult)
         }
 
         /*
@@ -463,8 +466,8 @@ extension xinstall {
         }
         switch lookupDescriptor(temp_fd) {
           case .failed(let e):
-            _ = unlinkPath(tempfile)
-            quit(EX_OSERR_CODE, e, tempfile)
+            try? unlinkPath(tempfile)
+            try quit(EX_OSERR_CODE, e, tempfile)
           case .found(let temp_sb):
             let (differs, dres) = compare(temp_fd, tempfile, Int(temp_sb.size), to_fd, to_name, Int(t.size), digestresult)
             digestresult = dres
@@ -475,10 +478,10 @@ extension xinstall {
                * Need to preserve target file times, though.
                */
               if t.linkCount != 1 {
-                _ = setTimes(tempfile, accessed: t.accessed, modified: t.modified)
+                try? setTimes(tempfile, accessed: t.accessed, modified: t.modified)
               } else {
                 files_match = true
-                _ = unlinkPath(tempfile)
+                try? unlinkPath(tempfile)
               }
               closeDescriptor(temp_fd)
             }
@@ -494,14 +497,14 @@ extension xinstall {
       if !files_match {
         /* Try to turn off the immutable bits. */
         if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
-          _ = changeFlags(to_name, flags: t.flags & ~NOCHANGEBITS)
+          try? changeFlags(to_name, flags: t.flags & ~NOCHANGEBITS)
         }
 
         if target && options.dobackup {
           let backup = to_name + options.suffix
           if backup.utf8.count >= installPathLimit {
-            _ = unlinkPath(tempfile)
-            errx(EX_OSERR_CODE, "\(to_name): backup filename too long")
+            try? unlinkPath(tempfile)
+            throw CmdErr(EX_OSERR_CODE, "\(to_name): backup filename too long")
           }
           if options.verbose {
             print("install: \(to_name) -> \(backup)")
@@ -509,27 +512,28 @@ extension xinstall {
           var e = unlinkPath(backup)
           if e != 0 && e != ENOENT_CODE {
             if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
-              _ = changeFlags(to_name, flags: t.flags)
+              try? changeFlags(to_name, flags: t.flags)
             }
-            _ = unlinkPath(tempfile)
+            try? unlinkPath(tempfile)
             quit(EX_OSERR_CODE, e, "unlink: \(backup)")
           }
           e = hardLink(to_name, to: backup)
           if e != 0 {
-            _ = unlinkPath(tempfile)
+            try? unlinkPath(tempfile)
             if let t = to_sb, t.flags & NOCHANGEBITS != 0 {
-              _ = changeFlags(to_name, flags: t.flags)
+              try? changeFlags(to_name, flags: t.flags)
             }
-            quit(EX_OSERR_CODE, e, "link: \(to_name) to \(backup)")
+            try quit(EX_OSERR_CODE, e, "link: \(to_name) to \(backup)")
           }
         }
         if options.verbose {
           print("install: \(from_name) -> \(to_name)")
         }
-        let e = renamePath(tempfile, to: to_name)
-        if e != 0 {
-          _ = unlinkPath(tempfile)
-          quit(EX_OSERR_CODE, e, "rename: \(tempfile) to \(to_name)")
+        do { 
+          try renamePath(tempfile, to: to_name)
+        } catch {
+          try? unlinkPath(tempfile)
+          try quit(EX_OSERR_CODE, error, "rename: \(tempfile) to \(to_name)")
         }
 
         /* Re-open to_fd so we aren't hosed by the rename(2). */
@@ -554,12 +558,12 @@ extension xinstall {
      */
     let tsb = (accessed: from_sb?.accessed ?? (0, 0), modified: from_sb?.modified ?? (0, 0))
     if options.dopreserve && !files_match && !devnull {
-      _ = setTimes(to_name, accessed: tsb.accessed, modified: tsb.modified)
+      try? setTimes(to_name, accessed: tsb.accessed, modified: tsb.modified)
     }
 
     switch lookupDescriptor(to_fd) {
       case .failed(let e):
-        _ = unlinkPath(to_name)
+        try? unlinkPath(to_name)
         quit(EX_OSERR_CODE, e, to_name)
       case .found(let sb):
         to_sb = sb
@@ -574,22 +578,23 @@ extension xinstall {
     if !options.dounpriv && (ownerDiffers || options.mode != final.permissions) {
       /* Try to turn off the immutable bits. */
       if final.flags & NOCHANGEBITS != 0 {
-        _ = changeFlags(to_fd, flags: final.flags & ~NOCHANGEBITS)
+        try? changeFlags(to_fd, flags: final.flags & ~NOCHANGEBITS)
       }
     }
 
     if !options.dounpriv && ownerDiffers {
       let e = changeOwner(to_fd, uid: options.uid, gid: options.gid)
       if e != 0 {
-        _ = unlinkPath(to_name)
-        quit(EX_OSERR_CODE, e, "\(to_name): chown/chgrp")
+        try? unlinkPath(to_name)
+        try quit(EX_OSERR_CODE, e, "\(to_name): chown/chgrp")
       }
     }
     if options.mode != final.permissions {
-      let e = changeMode(to_fd, mode: options.dounpriv ? options.mode & RWX_BITS : options.mode)
-      if e != 0 {
-        _ = unlinkPath(to_name)
-        quit(EX_OSERR_CODE, e, "\(to_name): chmod")
+      do {
+        try changeMode(to_fd, mode: options.dounpriv ? options.mode & RWX_BITS : options.mode)
+      } catch {
+        try? unlinkPath(to_name)
+        try quit(EX_OSERR_CODE, error, "\(to_name): chmod")
       }
     }
 
@@ -608,17 +613,18 @@ extension xinstall {
         if e == ENOTSUP_CODE {
           warnc(e, "\(to_name): chflags")
         } else {
-          _ = unlinkPath(to_name)
-          quit(EX_OSERR_CODE, e, "\(to_name): chflags")
+          try? unlinkPath(to_name)
+          try quit(EX_OSERR_CODE, e, "\(to_name): chflags")
         }
       }
     }
 
     /* the ACL could prevent credential/permission system calls later on... */
     if !devnull, let fsb = from_sb, fsb.kind == .symlink || fsb.kind == .regular {
-      let e = copyACL(from: from_fd, to: to_fd)
-      if e != 0 {
-        warnc(e, "\(to_name): unable to copy ACL from \(from_name)")
+      do {
+        try copyACL(from: from_fd, to: to_fd)
+      } catch {
+        warnc(error, "\(to_name): unable to copy ACL from \(from_name)")
       }
     }
 
@@ -628,10 +634,5 @@ extension xinstall {
     }
 
     metadata_log(to_name, "file", tsb, nil, digestresult, Int(final.size))
-  }
-
-  /// The error code of the failure that just happened (for a result that is nil without saying why).
-  func errnoOfLastFailure() -> Int32 {
-    lastErrorCode()
   }
 }

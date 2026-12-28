@@ -76,7 +76,7 @@ extension chmod {
   }
 
   /// Converts an ACL entry in string form (`[user:|group:]name allow|deny perm,perm,...`) to an entry.
-  func parse_entry(_ entrybuf : String) -> ACL.Entry {
+  func parse_entry(_ entrybuf : String) throws(CmdErr) -> ACL.Entry {
     var pebuf = entrybuf
     var nametype = ACL.NameKind.either
 
@@ -92,16 +92,16 @@ extension chmod {
     let tok = pebuf.split(separator: delimiter, maxSplits: 2, omittingEmptySubsequences: false)
 
     if tok.isEmpty || tok[0].isEmpty {
-      errx(1, "Invalid entry format -- expected user or group name")
+      throw CmdErr(1, "Invalid entry format -- expected user or group name")
     }
 
     /* parse the name into a qualifier */
     guard let qualifier = ACL.qualifier(for: String(tok[0]), kind: nametype) else {
-      errx(1, "Unable to translate '\(tok[0])' to a UUID")
+      throw CmdErr(1, "Unable to translate '\(tok[0])' to a UUID")
     }
 
     if tok.count < 2 || tok[1].isEmpty {
-      errx(1, "Invalid entry format -- expected allow or deny")
+      throw CmdErr(1, "Invalid entry format -- expected allow or deny")
     }
 
     /* is the verb 'allow' or 'deny'? */
@@ -111,7 +111,7 @@ extension chmod {
     } else if tok[1] == "deny" {
       tag = .deny
     } else {
-      errx(1, "Unknown tag type '\(tok[1])'")
+      throw CmdErr(1, "Unknown tag type '\(tok[1])'")
     }
 
     /* parse permissions */
@@ -124,19 +124,21 @@ extension chmod {
       } else if let f = Self.acl_flags[String(name)] {
         entry.flags.insert(f)
       } else {
-        errx(1, "Invalid permission type '\(name)'")
+        throw CmdErr(1, "Invalid permission type '\(name)'")
       }
       permcount += 1
     }
     if 0 == permcount {
-      errx(1, "No permissions specified")
+      throw CmdErr(1, "No permissions specified")
     }
     return entry
   }
 
   /// Converts one or more ACL entries in string form, separated by newlines, to entries.
-  func parse_acl_entries(_ input : String) -> [ACL.Entry] {
-    input.split(separator: "\n", omittingEmptySubsequences: true).map { parse_entry(String($0)) }
+  func parse_acl_entries(_ input : String) throws(CmdErr) -> [ACL.Entry] {
+    try input.split(separator: "\n", omittingEmptySubsequences: true).map { 
+      (x : Substring) throws(CmdErr) -> ACL.Entry in 
+      try parse_entry(String(x)) }
   }
 
   /* XXX No Libc support for inherited entries and generation determination yet */
@@ -239,12 +241,12 @@ extension chmod {
   }
 
   /* Inserts an entry at a position, as the system does: the position can be at most the end of the ACL */
-  func insert_entry(_ acl : inout [ACL.Entry], _ entry : ACL.Entry, at position : Int) {
+  func insert_entry(_ acl : inout [ACL.Entry], _ entry : ACL.Entry, at position : Int) throws(CmdErr) {
     if position < 0 || position > acl.count {
-      errx(1, "acl_create_entry() failed: \(POSIXErrno(Errno.invalidArgument).description)")
+      throw CmdErr(1, "acl_create_entry() failed: \(POSIXErrno(Errno.invalidArgument).description)")
     }
     if acl.count >= ACL.maxEntries {
-      errx(1, "acl_create_entry() failed: \(POSIXErrno(Errno.noMemory).description)")
+      throw CmdErr(1, "acl_create_entry() failed: \(POSIXErrno(Errno.noMemory).description)")
     }
     acl.insert(entry, at: position)
   }
@@ -262,7 +264,7 @@ extension chmod {
     if optflags.contains(.SET_FLAG) {
       guard let modifier else { return retval }
       if position != -1 {
-        insert_entry(&acl, modifier, at: position)
+        try insert_entry(&acl, modifier, at: position)
       } else {
         /* If an entry exists, add the new permissions to it, else add an
          * entry in the canonical position.
@@ -279,7 +281,7 @@ extension chmod {
           return retval
         }
         /* Insert the entry in canonical order */
-        insert_entry(&acl, modifier, at: find_canonical_position(acl, modifier))
+        try insert_entry(&acl, modifier, at: find_canonical_position(acl, modifier))
       }
     } else if optflags.contains(.DELETE_FLAG) {
       if flag_new_acl {
@@ -321,11 +323,11 @@ extension chmod {
       }
       if !flag_new_acl {
         if position >= acl.count {
-          errx(1, "Invalid entry number '\(path)'")
+          throw CmdErr(1, "Invalid entry number '\(path)'")
         }
         acl.remove(at: position)
       }
-      insert_entry(&acl, modifier, at: position)
+      try insert_entry(&acl, modifier, at: position)
     }
     return retval
   }
@@ -341,7 +343,7 @@ extension chmod {
         try file.setACL(nil, followTargetSymlink: follow)
       } catch {
         if !options.fflag {
-          warnc(error.code, "Failed to clear ACL on file \(path)")
+          warnc(error, "Failed to clear ACL on file \(path)")
         }
         retval = 1
       }
@@ -388,7 +390,7 @@ extension chmod {
       retval = 1
     } else {
       guard let modifier else {
-        errx(1, "Internal error: modifier should not be NULL")
+        throw CmdErr(1, "Internal error: modifier should not be NULL")
       }
       for entry in modifier {
         retval += try modify_acl(&acl, entry, optflags, position, flag_new_acl, path)
@@ -406,7 +408,7 @@ extension chmod {
         try file.setACL(ACL(entries: acl), followTargetSymlink: follow)
       } catch {
         if !options.fflag {
-          warnc(error.code, "Failed to set ACL on file '\(path)'")
+          warnc(error, "Failed to set ACL on file '\(path)'")
         }
         retval = 1
       }

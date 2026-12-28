@@ -61,14 +61,13 @@ final class Copier {
   var flags : DDFlags { o.ddflags }
 
   /// Reports a failed system call as `err` does, and ends the program.
-  func die(_ e : any Error, _ name : String) -> Never {
-    warnc(errnoValue(e), name)
-    exit(1)
+  func die(_ e : Errno, _ name : String) throws(CmdErr) -> Never {
+    throw CmdErr(1, errno: POSIXErrno(e, reason: name))
   }
 
   /// The `errno` an error stands for.
-  func errnoValue(_ e : any Error) -> Int32 {
-    (e as? Errno)?.rawValue ?? EIO
+  func errnoValue(_ e : any Error) -> Errno {
+    (e as? Errno) ?? Errno.ioError
   }
 
   // MARK: setup
@@ -79,7 +78,7 @@ final class Copier {
     return (i & 1) == 1
   }
 
-  func setup() {
+  func setup() throws(CmdErr) {
     inx.dbsz = o.ibs
     out.dbsz = o.obs
     inx.name = o.inName
@@ -91,7 +90,7 @@ final class Copier {
       do {
         inx.fd = try FileDescriptor.open(FilePath(name), .readOnly, options: [])
       } catch {
-        die(error, name)
+        try die(errnoValue(error), name)
       }
       if flags.contains(.C_IDIRECT) {
         inx.fd.disableCaching()
@@ -101,10 +100,10 @@ final class Copier {
       inx.fd = FileDescriptor.standardInput
     }
 
-    getfdtype(&inx)
+    try getfdtype(&inx)
 
     if filesCount > 1 && !inx.flags.contains(.ISTAPE) {
-      errx(1, "files is not supported for non-tape devices")
+      throw CmdErr(1, "files is not supported for non-tape devices")
     }
 
     if let name = out.name {
@@ -129,7 +128,7 @@ final class Copier {
           out.fd = try FileDescriptor.open(FilePath(name), .writeOnly, options: oflags, permissions: DEFFILEMODE)
           out.flags.insert(.NOREAD)
         } catch {
-          die(error, name)
+          try die(Errno.lastErrnoValue, name)
         }
       }
       if flags.contains(.C_ODIRECT) {
@@ -143,12 +142,12 @@ final class Copier {
         do {
           try out.fd.makeWritesSynchronous()
         } catch {
-          die(error, "unable to set fd flags for stdout")
+          try die(error, "unable to set fd flags for stdout")
         }
       }
     }
 
-    getfdtype(&out)
+    try getfdtype(&out)
 
     /*
      * Allocate space for the input and output buffers.  If not doing
@@ -169,10 +168,10 @@ final class Copier {
 
     /* Position the input/output streams. */
     if 0 != inx.offset {
-      pos_in()
+      try pos_in()
     }
     if 0 != out.offset {
-      pos_out()
+      try pos_out()
     }
 
     /*
@@ -183,12 +182,12 @@ final class Copier {
         out.flags.contains(.ISTRUNC) {
       let (length, overflow) = out.offset.multipliedReportingOverflow(by: out.dbsz)
       if overflow {
-        errx(1, "seek offsets cannot be larger than \(Int.max)")
+        throw CmdErr(1, "seek offsets cannot be larger than \(Int.max)")
       }
       do {
         try out.fd.resize(to: Int64(length))
       } catch {
-        die(error, "truncating \(out.displayName("stdout"))")
+        try die(errnoValue(error), "truncating \(out.displayName("stdout"))")
       }
     }
 
@@ -232,13 +231,13 @@ final class Copier {
     stats.restartClock()
   }
 
-  func getfdtype(_ io : inout IO) {
+  func getfdtype(_ io : inout IO) throws(CmdErr) {
     let name = io.displayName("stdout")
     let sb : Stat
     do {
       sb = try io.fd.stat()
     } catch {
-      die(error, name)
+      try die(error, name)
     }
 
     if sb.type == .regular {
@@ -249,7 +248,7 @@ final class Copier {
       do {
         type = try io.fd.deviceType()
       } catch {
-        die(error, name)
+        try die(error, name)
       }
       /* MacOSX uses enumeration for type not a bitmask */
       if type == .tape {
@@ -267,7 +266,7 @@ final class Copier {
       _ = try io.fd.seek(offset: 0, from: .current)
       io.flags.insert(.ISSEEK)
     } catch {
-      if errnoValue(error) == ESPIPE {
+      if errnoValue(error) == .illegalSeek {
         io.flags.insert(.ISPIPE)
       } else {
         io.flags.insert(.ISSEEK)
@@ -278,8 +277,8 @@ final class Copier {
   // MARK: copying
 
   /// Runs the whole copy.
-  func run() async {
-    setup()
+  func run() async throws(CmdErr) {
+    try setup()
 
     // The summary is written when the program ends -- even if it ends because of an error.
     let statistics = stats
@@ -287,10 +286,10 @@ final class Copier {
 
     while filesCount != 0 {
       filesCount -= 1
-      await dd_in()
+      try await dd_in()
     }
 
-    dd_close()
+    try dd_close()
     /*
      * Some devices such as cfi(4) may perform significant amounts
      * of work when a write descriptor is closed.  Close the out
@@ -300,8 +299,8 @@ final class Copier {
     do {
       try out.fd.close()
     } catch {
-      if errnoValue(error) != EINTR {
-        die(error, "close")
+      if errnoValue(error) != .interrupted {
+        try die(errnoValue(error), "close")
       }
     }
   }
@@ -331,7 +330,7 @@ final class Copier {
     }
   }
 
-  func dd_in() async {
+  func dd_in() async throws(CmdErr) {
     outer: while true {
       if let limit = o.copyLimit {          /* count= was specified */
         let st = stats.snapshot
@@ -390,9 +389,9 @@ final class Copier {
            * the warning message be followed by an I/O display.
            */
           if !flags.contains(.C_NOERROR) {
-            die(failure, inx.displayName("stdin"))
+            try die(failure, inx.displayName("stdin"))
           }
-          warnc(failure.rawValue, inx.displayName("stdin"))
+          warnc(failure, inx.displayName("stdin"))
           stats.summary()
 
           /*
@@ -445,7 +444,7 @@ final class Copier {
        */
       if flags.subtracting([.C_NOERROR, .C_NOTRUNC, .C_SYNC]) == .C_BS {
         out.dbcnt = inx.dbcnt
-        dd_out(true)
+        try dd_out(true)
         inx.dbcnt = 0
         continue
       }
@@ -462,9 +461,9 @@ final class Copier {
       /* Advance to the next block. */
       inx.dbp += inx.dbrcnt
       switch o.function {
-        case .def: def()
-        case .block: block()
-        case .unblock: unblock()
+        case .def: try def()
+        case .block: try block()
+        case .unblock: try unblock()
       }
     }
   }
@@ -473,7 +472,7 @@ final class Copier {
    * Clean up any remaining I/O and flush output.  If necessary, the output file
    * is truncated.
    */
-  func dd_close() {
+  func dd_close() throws(CmdErr) {
     switch o.function {
       case .def: def_close()
       case .block: block_close()
@@ -493,7 +492,7 @@ final class Copier {
       out.dbcnt = out.dbsz
     }
     if 0 != out.dbcnt || 0 != pending {
-      dd_out(true)
+      try dd_out(true)
     }
 
     /*
@@ -504,7 +503,7 @@ final class Copier {
       do {
         try out.fd.resize(to: Int64(out.seek_offset))
       } catch {
-        die(error, "truncating \(out.displayName("stdout"))")
+        try die(errnoValue(error), "truncating \(out.displayName("stdout"))")
       }
     }
 
@@ -512,12 +511,12 @@ final class Copier {
       do {
         try out.fd.synchronizeToDisk()
       } catch {
-        die(error, "fsyncing \(out.displayName("stdout"))")
+        try die(error, "fsyncing \(out.displayName("stdout"))")
       }
     }
   }
 
-  func dd_out(_ force : Bool) {
+  func dd_out(_ force : Bool) throws(CmdErr) {
     /*
      * Write one or more blocks out.  The common case is writing a full
      * output block in a single write; increment the full block stats.
@@ -566,8 +565,7 @@ final class Copier {
             do {
               out.seek_offset = Int(try out.fd.seek(offset: Int64(pending), from: .current))
             } catch {
-              warnc(errnoValue(error), "\(name): seek error creating sparse file")
-              exit(2)
+              throw CmdErr(2, errno: POSIXErrno(errnoValue(error), reason: "\(name): seek error creating sparse file"))
             }
             pending = 0
           }
@@ -575,7 +573,7 @@ final class Copier {
             do {
               nw = try out.fd.writeSome(out.buffer.bytes[outp ..< outp + cnt])
             } catch {
-              die(error, name)
+              try die(error, name)
             }
             out.seek_offset = 0
           } else {
@@ -584,7 +582,7 @@ final class Copier {
         }
 
         if nw == 0 {
-          errx(1, "\(name): end of device")
+          throw CmdErr(1, "\(name): end of device")
         }
 
         outp += nw
@@ -598,11 +596,11 @@ final class Copier {
 
         if nw != cnt {
           if out.flags.contains(.ISTAPE) {
-            errx(1, "\(name): short write on tape device")
+            throw CmdErr(1, "\(name): short write on tape device")
           }
           if out.flags.contains(.ISCHR) && !warnedShortWrite {
             warnedShortWrite = true
-            warnx("\(name): short write on character device")
+            gwarnx("\(name): short write on character device")
           }
         }
 

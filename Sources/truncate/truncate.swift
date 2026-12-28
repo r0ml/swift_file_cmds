@@ -74,7 +74,7 @@ import CMigration
           }
           let digits = options.do_relative || options.do_round ? String(v.dropFirst()) : v
           guard let usz = try? expand_number(digits), let kk = Int64(exactly: usz) else {
-            errx(1, "invalid size argument `\(v)'")
+            throw CmdErr(1, "invalid size argument `\(v)'")
           }
           options.sz = v.hasPrefix("-") || v.hasPrefix("/") ? -kk : kk
           options.got_size = true
@@ -97,8 +97,7 @@ import CMigration
       do {
         tsize = try FilePath(rname).stat(followTargetSymlink: true).size
       } catch {
-        warnc(error.rawValue, rname)
-        exit(1)
+        throw CmdErr(1, errno: POSIXErrno(error, reason: rname))
       }
     } else if !options.do_relative && !options.do_round {
       tsize = options.sz
@@ -126,7 +125,7 @@ import CMigration
       let code = (error as? Errno ?? .ioError)
       // A file that isn't there is quietly skipped
       if code == .noSuchFileOrDirectory { return 0 }
-      warnc(code.rawValue, fname)
+      warnc(code, fname)
       return 1
     }
     defer { try? fd.close() }
@@ -136,7 +135,7 @@ import CMigration
       do {
         current = try fd.stat().size
       } catch {
-        warnc(error.rawValue, fname)
+        warnc(error, fname)
         return 1
       }
 
@@ -167,7 +166,7 @@ import CMigration
     do {
       try fd.resize(to: tsize)
     } catch {
-      warnc((error as? Errno ?? .ioError).rawValue, fname)
+      warnc((error as? Errno ?? .ioError), fname)
       return 1
     }
     return 0

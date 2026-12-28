@@ -50,7 +50,7 @@ extension Copier {
    * output until less than obs remains.  Only a single buffer is used.
    * Worst case buffer calculation is (ibs + obs - 1).
    */
-  func def() {
+  func def() throws(CmdErr) {
     if let t = o.ctab {
       for i in (inx.dbp - inx.dbrcnt) ..< inx.dbp {
         inx.buffer.bytes[i] = t[Int(inx.buffer.bytes[i])]
@@ -63,7 +63,7 @@ extension Copier {
 
     if inx.dbcnt >= out.dbsz {
       /* If the output buffer is full, write it. */
-      dd_out(false)
+      try dd_out(false)
 
       /*
        * dd_out copies the leftover output to the beginning of
@@ -94,7 +94,7 @@ extension Copier {
    * max in buffer:  MAX(ibs, cbsz)
    * max out buffer: obs + cbsz
    */
-  func block() {
+  func block() throws(CmdErr) {
     /*
      * Record truncation can cross block boundaries.  If currently in a
      * truncation state, keep tossing characters until reach a newline.
@@ -189,7 +189,7 @@ extension Copier {
       out.dbp += o.cbsz
       out.dbcnt += o.cbsz
       if out.dbcnt >= out.dbsz {
-        dd_out(false)
+        try dd_out(false)
       }
       outp = out.dbp
     }
@@ -225,7 +225,7 @@ extension Copier {
    * max in buffer:  MAX(ibs, cbsz) + cbsz
    * max out buffer: obs + cbsz
    */
-  func unblock() {
+  func unblock() throws(CmdErr) {
     /* Translation and case conversion. */
     if let t = o.ctab {
       for i in (inx.dbp - inx.dbrcnt) ..< inx.dbp {
@@ -255,7 +255,7 @@ extension Copier {
       out.dbp += 1
       out.dbcnt += 1
       if out.dbcnt >= out.dbsz {
-        dd_out(false)
+        try dd_out(false)
       }
       inp += o.cbsz
       inx.dbcnt -= o.cbsz
@@ -269,7 +269,7 @@ extension Copier {
 
   func unblock_close() {
     if 0 != inx.dbcnt {
-      warnx("\(inx.displayName("stdin")): short input record")
+      gwarnx("\(inx.displayName("stdin")): short input record")
       var t = inx.dbcnt - 1
       while t >= 0 && inx.buffer.bytes[t] == SPACE { // remove trailing blanks
         t -= 1

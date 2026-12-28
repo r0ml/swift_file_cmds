@@ -108,7 +108,7 @@ let _PATH_RM = "/bin/rm"
      */
     if lookup(target, followLinks: true).stat?.type != .directory {
       if args.count > 2 {
-        errx(1, "\(target) is not a directory")
+        throw CmdErr(1, "\(target) is not a directory")
       }
       exit(await do_move(args[0], args[1]) ? 1 : 0)
     }
@@ -215,8 +215,10 @@ let _PATH_RM = "/bin/rm"
     if !options.fflg && lookup(to, followLinks: true).stat != nil {
 
       /* prompt only if source exist */
-      guard lookup(from, followLinks: false).stat != nil else {
-        warnc(lookup(from, followLinks: false).error, from)
+      do {
+        let _ = try lookup(from, followLinks: false)
+      } catch {
+        warnc(error, from)
         return true
       }
 
@@ -302,12 +304,13 @@ let _PATH_RM = "/bin/rm"
      * it's a regular file, do the copy internally; otherwise, use
      * cp and rm.
      */
-    let found = lookup(from, followLinks: false)
-    guard let sb = found.stat else {
-      warnc(found.error, from)
+    do {
+      let sb = try lookup(from, followLinks: false)
+      return sb.type == .regular ? fastcopy(from, to, sb) : await copy(from, to)
+    } catch {
+      warnc(error, from)
       return true
     }
-    return sb.type == .regular ? fastcopy(from, to, sb) : await copy(from, to)
   }
 
   /// Copies a regular file to another file system and removes the original; returns true if that failed.
@@ -326,8 +329,8 @@ let _PATH_RM = "/bin/rm"
       do {
         opened = try FileDescriptor.open(toPath, .writeOnly, options: [.create, .exclusiveCreate, .truncate])
       } catch {
-        let code = (error as? Errno)?.rawValue ?? EIO
-        if code == EEXIST && (try? toPath.removeFile()) != nil {
+        let code = (error as? Errno) ?? Errno.ioError
+        if code == .fileExists && (try? toPath.removeFile()) != nil {
           continue
         }
         warnc(code, "fastcopy: open() failed (to): \(to)")
@@ -372,7 +375,7 @@ let _PATH_RM = "/bin/rm"
     let oldmode = sbp.permissions
     var newmode = sbp.permissions
     if let e = setOwner(to_fd, user: sbp.userID, group: sbp.groupID) {
-      warnc(e.code, "\(to): set owner/group (was: \(sbp.userID.rawValue)/\(sbp.groupID.rawValue))")
+      warnc(e, "\(to): set owner/group (was: \(sbp.userID.rawValue)/\(sbp.groupID.rawValue))")
       if oldmode.contains(.setUserID) || oldmode.contains(.setGroupID) {
         warnx("\(to): owner/group changed; clearing suid/sgid (mode was \("0%03o".cFormat(oldmode.rawValue)))")
         newmode.remove([.setUserID, .setGroupID])
@@ -381,7 +384,7 @@ let _PATH_RM = "/bin/rm"
     do {
       try to_fd.setPermissions(newmode)
     } catch {
-      warnc(error.code, "\(to): set mode (was: \("0%03o".cFormat(oldmode.rawValue)))")
+      warnc(error, "\(to): set mode (was: \("0%03o".cFormat(oldmode.rawValue)))")
     }
 
     try? from_fd.close()
@@ -394,28 +397,28 @@ let _PATH_RM = "/bin/rm"
      */
     if let e = setFlags(to_fd, sbp.flags) {
       if e.code != ENOTSUP || !sbp.flags.isEmpty {
-        warnc(e.code, "\(to): set flags (was: \("0%07o".cFormat(sbp.flags.rawValue)))")
+        warnc(e, "\(to): set flags (was: \("0%07o".cFormat(sbp.flags.rawValue)))")
       }
     }
 
     do {
       try to_fd.setTimes(modified: .time(DateTime(sbp.st_mtim)), accessed: .time(DateTime(sbp.st_atim)))
     } catch {
-      warnc(error.code, "\(to): set times")
+      warnc(error, "\(to): set times")
     }
 
     to_open = false
     do {
       try to_fd.close()
     } catch {
-      warnc((error as? Errno)?.rawValue ?? EIO, to)
+      warnc((error as? Errno) ?? Errno.ioError, to)
       return true
     }
 
     do {
       try fromPath.removeFile()
     } catch {
-      warnc(error.code, "\(from): remove")
+      warnc(error, "\(from): remove")
       return true
     }
     if options.vflg {
@@ -427,27 +430,29 @@ let _PATH_RM = "/bin/rm"
   /// Copies anything else to another file system with cp(1), and removes the original with rm(1); returns true if
   /// either failed.
   func copy(_ from : String, _ to : String) async -> Bool {
-    let found = lookup(to, followLinks: false)
-    if let sb = found.stat {
+    do {
+      let sb = try lookup(to, followLinks: false)
       /* Destination path exists. */
       if sb.type == .directory {
         do {
           try FilePath(to).removeDirectory()
         } catch {
-          warnc(error.code, "rmdir \(to)")
+          warnc(error, "rmdir \(to)")
           return true
         }
       } else {
         do {
           try FilePath(to).removeFile()
         } catch {
-          warnc(error.code, "unlink \(to)")
+          warnc(error, "unlink \(to)")
           return true
         }
       }
-    } else if found.error != ENOENT {
-      warnc(found.error, to)
-      return true
+    } catch {
+      if error.errno != .noSuchFileOrDirectory {
+        warnc(error, to)
+        return true
+      }
     }
 
     // FIXME: figure out a better way to do this using the 'cp' code directly
@@ -494,12 +499,8 @@ usage: mv [-f | -i | -n] [-hv] source target
 /// system fails the look-up of a file followed by one.
 ///
 /// - Returns: what was found, or nil and the error code.
-func lookup(_ path : String, followLinks : Bool) -> (stat : Stat?, error : Int32) {
-  do {
-    return (try Stat(for: path, followTargetSymlink: followLinks), 0)
-  } catch {
-    return (nil, error.code)
-  }
+func lookup(_ path : String, followLinks : Bool) throws(POSIXErrno) -> Stat {
+  return try Stat(for: path, followTargetSymlink: followLinks)
 }
 
 /// Changes the flags of an open file; nil when that worked.

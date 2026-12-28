@@ -57,7 +57,7 @@ import CMigration
       print("\(value) \(blocks)" + (fn.map { " \($0)" } ?? ""))
       return false
     } catch {
-      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, fn ?? "stdin")
+      warnc((error as? Errno) ?? Errno.ioError, fn ?? "stdin")
       return true
     }
   }
@@ -74,7 +74,7 @@ import CMigration
       do {
         fd = try FileDescriptor.open(FilePath(fn), .readOnly)
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, fn)
+        warnc((error as? Errno) ?? Errno.ioError, fn)
         failed = true
         continue
       }

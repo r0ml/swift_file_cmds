@@ -227,7 +227,7 @@ let siginfo = Mutex<Bool>(false)
                   }
                   options.args.removeFirst()
                   guard let aclpos = parseInteger(options.args[0]), aclpos >= 0, aclpos <= ACL.maxEntries else {
-                    errx(1, "Invalid ACL entry number: \(options.args[0])")
+                    throw CmdErr(1, "Invalid ACL entry number: \(options.args[0])")
                   }
                   options.aclpos = aclpos
 
@@ -260,7 +260,7 @@ let siginfo = Mutex<Bool>(false)
 
     if options.Rflag {
       if options.hflag {
-        errx(1, "the -R and -h options may not be specified together.");
+        throw CmdErr(1, "the -R and -h options may not be specified together.");
       }
       if options.Lflag {
         options.fts_options = .LOGICAL
@@ -288,12 +288,12 @@ let siginfo = Mutex<Bool>(false)
           if k.isEmpty { break }
           text.append(contentsOf: k)
         } catch {
-          errx(1, "-E specified, but read from STDIN failed")
+          throw CmdErr(1, "-E specified, but read from STDIN failed")
         }
       }
 
       if text.isEmpty {
-        errx(1, "-E specified, but read from STDIN failed");
+        throw CmdErr(1, "-E specified, but read from STDIN failed");
       }
       options.mode = String(decoding: text, as: UTF8.self)
     } else if !(options.acloptflags.contains(.FLAG) && options.ace_arg_not_required) {
@@ -307,10 +307,10 @@ let siginfo = Mutex<Bool>(false)
        */
       if !options.ace_arg_not_required {
         /* Parse the text into an ACL */
-        options.acl_input = parse_acl_entries(options.mode)
+        options.acl_input = try parse_acl_entries(options.mode)
       }
     } else if (try? FileMode(parsing: options.mode)) == nil {
-      errx(1, "Invalid file mode: \(options.mode)")
+      throw CmdErr(1, "Invalid file mode: \(options.mode)")
     }
     return options
   }
@@ -397,7 +397,7 @@ let siginfo = Mutex<Bool>(false)
           }
         } catch {
           if !options.fflag {
-            warnc(error.code, "Unable to change file mode on \(p.path)")
+            warnc(error, "Unable to change file mode on \(p.path)")
             rval = 1
           }
         }

@@ -126,7 +126,7 @@ import CMigration
           // (C: %.*s with the length strlen(pathd) - complen - 1; a negative length means all of it)
           let n = soFar.utf8.count - complen - 1
           let shown = n < 0 ? soFar : String(decoding: soFar.utf8.prefix(n), as: UTF8.self)
-          warnc(code, "\(path): \(shown)")
+          warnc(Errno(rawValue: code), "\(path): \(shown)")
           return true
         }
       }

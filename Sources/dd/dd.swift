@@ -50,7 +50,7 @@ import Synchronization
 
   func parseOptions() async throws(CmdErr) -> DDOptions {
     // Problems with the operands are reported by the parser, as dd always did (and without the usage message).
-    DDOptions.parse(Array(CommandLine.arguments.dropFirst()))
+    try DDOptions.parse(Array(CommandLine.arguments.dropFirst()))
   }
 
   func runCommand() async throws(CmdErr) {
@@ -79,7 +79,7 @@ import Synchronization
     } : nil
 
     let copier = Copier(options, statistics: statistics)
-    await copier.run()
+    try await copier.run()
 
     info.cancel()
     interrupt.cancel()
