@@ -59,12 +59,12 @@ import CMigration
         case "P":
           options.Pflag = true
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = go.remaining
     if options.args.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return options
   }

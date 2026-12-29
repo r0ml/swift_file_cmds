@@ -202,7 +202,7 @@ let BACKUP_SUFFIX = ".old"
         case "?":
           fallthrough
         default:
-          throw CmdErr(EX_USAGE_CODE)
+          throw CmdErr(EX_USAGE_CODE, showUsage: true)
       }
      }
     } catch {
@@ -213,7 +213,7 @@ let BACKUP_SUFFIX = ".old"
     /* some options make no sense when creating directories */
     if options.dostrip && options.dodir {
       warnx("-d and -s may not be specified together")
-      throw CmdErr(EX_USAGE_CODE)
+      throw CmdErr(EX_USAGE_CODE, showUsage: true)
     }
 
     /*
@@ -235,13 +235,13 @@ let BACKUP_SUFFIX = ".old"
 
     /* must have at least two arguments, except when creating directories */
     if options.args.isEmpty || (options.args.count == 1 && !options.dodir) {
-      throw CmdErr(EX_USAGE_CODE)
+      throw CmdErr(EX_USAGE_CODE, showUsage: true)
     }
 
     if let d = options.digest {
       guard let x = Digest(d) else {
         warnx("unknown digest `\(d)'")
-        throw CmdErr(EX_USAGE_CODE)
+        throw CmdErr(EX_USAGE_CODE, showUsage: true)
       }
       options.digesttype = x
     }

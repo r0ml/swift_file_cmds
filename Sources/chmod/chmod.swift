@@ -54,6 +54,9 @@ let siginfo = Mutex<Bool>(false)
     var ace_arg_not_required = false
     var inheritance_level = 0
     var aclpos : Int = -1
+    var fts_options = FTSFlags()
+    var mode : String = ""
+    var acl_input : [ACL.Entry]? = nil
     var args : [String] = []
   }
 
@@ -178,13 +181,13 @@ let siginfo = Mutex<Bool>(false)
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = (backup.map { [$0] } ?? []) + go.remaining
 
     if (options.args.count < (options.acloptflags.contains(.FLAG) ? 1 : 2)) {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if (!options.Rflag && (options.Hflag || options.Lflag || options.Pflag)) {
       warnx("options -H, -L, -P only useful with -R");
@@ -210,7 +213,7 @@ let siginfo = Mutex<Bool>(false)
 
         if !skipall {
           if options.args.count < 3 {
-            throw CmdErr(1)
+            throw CmdErr(1, showUsage: true)
           }
 
           if (acloptlen > 2) {
@@ -221,7 +224,7 @@ let siginfo = Mutex<Bool>(false)
                   options.acloptflags.insert(.ORDER_FLAG)
 
                   if (options.args.count < (options.acloptflags.contains(.DELETE_FLAG) ? 3 : 4)) {
-                    throw CmdErr(1)
+                    throw CmdErr(1, showUsage: true)
                   }
                   options.args.removeFirst()
                   guard let aclpos = parseInteger(options.args[0]), aclpos >= 0, aclpos <= ACL.maxEntries else {
@@ -247,7 +250,7 @@ let siginfo = Mutex<Bool>(false)
                     break sploop
                   }
                 default:
-                  throw CmdErr(1)
+                  throw CmdErr(1, showUsage: true)
               }
             }
           }
@@ -256,37 +259,23 @@ let siginfo = Mutex<Bool>(false)
       }
     }
 
-
-    return options
-  }
-
-  var runtime = Runtime()
-  class Runtime {
-    var fts_options = FTSFlags()
-    var mode : String = ""
-    var acl_input : [ACL.Entry]? = nil
-    var args : [String] = []
-  }
-  
-  func runCommand() async throws(CmdErr) {
-    runtime.args = options.args
     if options.Rflag {
       if options.hflag {
         throw CmdErr(1, "the -R and -h options may not be specified together.");
       }
       if options.Lflag {
-        runtime.fts_options = .LOGICAL
+        options.fts_options = .LOGICAL
       } else {
-        runtime.fts_options = .PHYSICAL
+        options.fts_options = .PHYSICAL
 
         if options.Hflag {
-          runtime.fts_options.insert(.COMFOLLOW)
+          options.fts_options.insert(.COMFOLLOW)
         }
       }
     } else if options.hflag {
-      runtime.fts_options = .PHYSICAL
+      options.fts_options = .PHYSICAL
     } else {
-      runtime.fts_options = .LOGICAL
+      options.fts_options = .LOGICAL
     }
 
     if options.acloptflags.contains(.FROM_STDIN) {
@@ -307,10 +296,10 @@ let siginfo = Mutex<Bool>(false)
       if text.isEmpty {
         throw CmdErr(1, "-E specified, but read from STDIN failed");
       }
-      runtime.mode = String(decoding: text, as: UTF8.self)
+      options.mode = String(decoding: text, as: UTF8.self)
     } else if !(options.acloptflags.contains(.FLAG) && options.ace_arg_not_required) {
       /* the mode, or the ACL entry, is the next argument; the files follow it */
-      runtime.mode = runtime.args.removeFirst()
+      options.mode = options.args.removeFirst()
     }
 
     if options.acloptflags.contains(.FLAG) {
@@ -319,11 +308,16 @@ let siginfo = Mutex<Bool>(false)
        */
       if !options.ace_arg_not_required {
         /* Parse the text into an ACL */
-        runtime.acl_input = try parse_acl_entries(runtime.mode)
+        options.acl_input = try parse_acl_entries(options.mode)
       }
-    } else if (try? FileMode(parsing: runtime.mode)) == nil {
-      throw CmdErr(1, "Invalid file mode: \(runtime.mode)")
+    } else if (try? FileMode(parsing: options.mode)) == nil {
+      throw CmdErr(1, "Invalid file mode: \(options.mode)")
     }
+
+    return options
+  }
+
+  func runCommand() async throws(CmdErr) {
 
     // Record each SIGINFO (control-T) so the walk below can report on the next file it changes.
     let watcher = Task {
@@ -335,15 +329,15 @@ let siginfo = Mutex<Bool>(false)
 
     let ftsp : FTSWalker
     do {
-      ftsp = try FTSWalker(path: runtime.args, options: runtime.fts_options, sort: nil)
+      ftsp = try FTSWalker(path: options.args, options: options.fts_options, sort: nil)
     } catch let e {
       throw CmdErr(1, "\(e)")
     }
     var rval = 0
 
     for var p in ftsp {
-      let followLink = runtime.fts_options.contains(.LOGICAL) ||
-        (runtime.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)
+      let followLink = options.fts_options.contains(.LOGICAL) ||
+        (options.fts_options.contains(.COMFOLLOW) && p.level == CMigration.FTS_ROOTLEVEL)
 
       switch p.info {
         case .D:
@@ -374,14 +368,14 @@ let siginfo = Mutex<Bool>(false)
 
       /* If an ACL manipulation option was specified, manipulate */
       if options.acloptflags.contains(.FLAG) {
-        if try 0 != modify_file_acl(options.acloptflags, p.accpath, runtime.acl_input, options.aclpos, !options.hflag) {
+        if try 0 != modify_file_acl(options.acloptflags, p.accpath, options.acl_input, options.aclpos, !options.hflag) {
           rval = 1
         }
       }
       else {
         let oldmode = p.statp.permissions.rawValue
-        guard let newmode = (try? FileMode(parsing: runtime.mode, applyingTo: FileMode(oldmode)))?.rawValue else {
-          throw CmdErr(1, "Invalid file mode: \(runtime.mode)")
+        guard let newmode = (try? FileMode(parsing: options.mode, applyingTo: FileMode(oldmode)))?.rawValue else {
+          throw CmdErr(1, "Invalid file mode: \(options.mode)")
         }
         /*
          * With NFSv4 ACLs, it is possible that applying a mode

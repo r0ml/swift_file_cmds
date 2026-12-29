@@ -94,13 +94,13 @@ let siginfo = Mutex<Bool>(false)
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = go.remaining
 
     if (options.args.count < 2) {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if (!options.Rflag && (options.Hflag || options.Lflag || options.Pflag)) {
       warnx("options -H, -L, -P only useful with -R")

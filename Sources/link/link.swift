@@ -52,12 +52,12 @@ import CMigration
 
     let go = BSDGetopt("")
     while let _ = try go.getopt() {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     let args = go.remaining
     if args.count != 2 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     options.source = args[0]
     options.target = args[1]

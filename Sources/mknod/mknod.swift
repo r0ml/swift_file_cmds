@@ -127,13 +127,13 @@ import CMigration
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = go.remaining
 
     if options.args.count < 2 || options.args.count > 10 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     options.name = options.args.removeFirst()
@@ -159,11 +159,11 @@ import CMigration
 
     if options.fifo {
       if !options.args.isEmpty {
-        throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
       }
     } else {
       if options.args.count < 1 || options.args.count > MAXARGS {
-        throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
       }
     }
 

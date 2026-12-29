@@ -267,7 +267,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
         case "t":
           options.timefmt = v
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
@@ -304,7 +304,7 @@ usage: stat [-FLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file ...]
         options.timefmt = "%c"
       }
       default:
-        throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
     }
 
     if options.timefmt == nil {

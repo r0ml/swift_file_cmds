@@ -189,7 +189,7 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
         case "si":
           options.hflag = UNITS_SI
         default:
-          throw CmdErr(64)
+          throw CmdErr(64, showUsage: true)
       }
     }
 
@@ -220,7 +220,7 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
     }
 
     if (options.aflag ? 1 : 0) + (options.dflag ? 1 : 0) + (options.sflag ? 1 : 0) > 1 {
-      throw CmdErr(64)
+      throw CmdErr(64, showUsage: true)
     }
     if options.sflag {
       options.depth = 0

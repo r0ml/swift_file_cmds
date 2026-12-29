@@ -155,7 +155,7 @@ func takeInfo() -> Bool {
           case "x":
             options.xflag = true
           default:
-            throw CmdErr(1)
+            throw CmdErr(1, showUsage: true)
         }
       }
     } catch(let e) {
@@ -165,7 +165,7 @@ func takeInfo() -> Bool {
     options.args = go.remaining
     if options.args.isEmpty {
       if !options.fflag {
-        throw CmdErr(64)
+        throw CmdErr(64, showUsage: true)
       }
     }
     let k = checkdot(options.args)

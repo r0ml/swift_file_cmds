@@ -54,18 +54,12 @@ let siginfo = Mutex<Bool>(false)
     var vflag = 0
     var xflag = false
     var fts_options = FTSFlags()
-//    var gname : String? = nil
+    var gname : String = ""
+    var gid : GroupID?
     var args : [String] = []
   }
 
   var options : CommandOptions!
-
-  var runtime = Runtime()
-
-  class Runtime {
-    var gname : String = ""
-    var gid : GroupID?
-  }
   
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
@@ -99,13 +93,13 @@ let siginfo = Mutex<Bool>(false)
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     options.args = go.remaining
 
-    if options.args.count < 2 { throw CmdErr(1) }
+    if options.args.count < 2 { throw CmdErr(1, showUsage: true) }
     if !options.Rflag && (options.Hflag || options.Lflag || options.Pflag) {
       warnx("options -H, -L, -P only useful with -R")
     }
@@ -132,16 +126,15 @@ let siginfo = Mutex<Bool>(false)
     if options.xflag {
       options.fts_options.insert(.XDEV)
     }
+    
+    options.gname = options.args.removeFirst()
+    options.gid = try a_gid(options.gname, options.isnumeric)
 
     return options
-    
-
   }
 
   func runCommand() async throws(CmdErr) {
     var args = options.args
-    runtime.gname = args.removeFirst()
-    runtime.gid = try a_gid(runtime.gname, options.isnumeric)
     
     // Record each SIGINFO (control-T) so the walk below can report on the next file it visits.
     let watcher = Task {
@@ -200,12 +193,12 @@ let siginfo = Mutex<Bool>(false)
       }
 
       /* Can only avoid updating times if both uid and gid are -1 */
-      if options.uid == nil && runtime.gid == nil {
+      if options.uid == nil && options.gid == nil {
         continue
       }
 
       do {
-        try FilePath(p.accpath).setOwner(user: options.uid, group: runtime.gid, followTargetSymlink: followLink)
+        try FilePath(p.accpath).setOwner(user: options.uid, group: options.gid, followTargetSymlink: followLink)
         if 0 != options.vflag {
           print_info(p, options.vflag)
         }
@@ -247,9 +240,9 @@ let siginfo = Mutex<Bool>(false)
     }
 
     /* Check group membership; kernel just returns EPERM. */
-    if let gid = runtime.gid {
+    if let gid = options.gid {
       if !(getGroups() + [effectiveGroupId]).contains(Int(gid.rawValue)) {
-        warnx("you are not a member of group \(runtime.gname)")
+        warnx("you are not a member of group \(options.gname)")
         return
       }
     }
@@ -261,7 +254,7 @@ let siginfo = Mutex<Bool>(false)
   func print_info(_ p : FTSEntry, _ vflag : Int) {
     print(p.path, terminator: "")
     if (vflag > 1) {
-      print(": \(p.statp.groupID.rawValue) -> \((runtime.gid ?? p.statp.groupID).rawValue)", terminator: "")
+      print(": \(p.statp.groupID.rawValue) -> \((options.gid ?? p.statp.groupID).rawValue)", terminator: "")
     }
     print("")
   }

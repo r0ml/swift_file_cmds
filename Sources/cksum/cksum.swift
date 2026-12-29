@@ -79,12 +79,12 @@ import CMigration
               options.pfncn = pcrc
             default:
               warnx("illegal argument to -o option")
-              throw CmdErr(1)
+              throw CmdErr(1, showUsage: true)
           }
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = go.remaining

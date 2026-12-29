@@ -79,14 +79,14 @@ import CMigration
           options.sz = v.hasPrefix("-") || v.hasPrefix("/") ? -kk : kk
           options.got_size = true
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = go.remaining
 
     // Exactly one of do_refer and got_size must be specified, and there must be files.
     if options.args.isEmpty || (options.do_refer ? 1 : 0) + (options.got_size ? 1 : 0) != 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return options
   }

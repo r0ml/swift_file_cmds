@@ -98,19 +98,14 @@ let info = Mutex<Bool>(false)
     var Pflag = false
     var Rflag = false
     var rflag = false
+    var fts_options : FTSFlags = []
+    var target = ""
+    var to_path = FilePath("")
+    var have_trailing_slash = false
     var args = [String]()
   }
 
   var options : CommandOptions!
-  var runtime = Runtime()
-  
-  class Runtime {
-    var fts_options : FTSFlags = []
-    var args = [String]()
-    var target = ""
-    var to_path = FilePath("")
-    var have_trailing_slash = false
-  }
   
   enum op {
     case FILE_TO_FILE
@@ -205,7 +200,7 @@ let info = Mutex<Bool>(false)
         case "x":
           fts_options.insert(.XDEV)
         default:
-          throw CmdErr(64)
+          throw CmdErr(64, showUsage: true)
       }
     }
 
@@ -213,17 +208,10 @@ let info = Mutex<Bool>(false)
       options.Rflag = true
     }
     
-    runtime.fts_options = fts_options
+    options.fts_options = fts_options
     options.args = go.remaining
-    runtime.args = options.args
-    return options
-  }
-
-
-  func runCommand() throws(CmdErr) {
-    
     if options.args.count < 2 {
-      throw CmdErr(64)
+      throw CmdErr(64, showUsage: true)
     }
 
     if options.cflag && options.Xflag {
@@ -238,23 +226,29 @@ let info = Mutex<Bool>(false)
     }
     if options.Rflag {
       if options.Hflag {
-        runtime.fts_options.insert(.COMFOLLOW)
+        options.fts_options.insert(.COMFOLLOW)
       }
       if options.Lflag {
-        runtime.fts_options.remove(.PHYSICAL)
-        runtime.fts_options.insert(.LOGICAL)
+        options.fts_options.remove(.PHYSICAL)
+        options.fts_options.insert(.LOGICAL)
       }
     } else if !options.Pflag {
-      runtime.fts_options.remove(.PHYSICAL)
-      runtime.fts_options.insert([.LOGICAL, .COMFOLLOW])
+      options.fts_options.remove(.PHYSICAL)
+      options.fts_options.insert([.LOGICAL, .COMFOLLOW])
     }
 
-    var t  = runtime.args.removeLast()
+    var t  = options.args.removeLast()
     if t.isEmpty { t = "." }
-    runtime.have_trailing_slash = t.last == "/"
+    options.have_trailing_slash = t.last == "/"
     while t.count > 1 && t.last == "/" { t.removeLast() }
-    runtime.target = t
-    runtime.to_path = FilePath(t)
+    options.target = t
+    options.to_path = FilePath(t)
+    return options
+  }
+
+
+  func runCommand() throws(CmdErr) {
+    
     
     // Record each SIGINFO (control-T) so the copy can report on its progress.
     let watcher = Task {
@@ -283,10 +277,10 @@ let info = Mutex<Bool>(false)
     var type : op
 
     do {
-      to_stat = try runtime.to_path.stat(followTargetSymlink: true)
+      to_stat = try options.to_path.stat(followTargetSymlink: true)
     } catch(let e) {
       if e.rawValue != ENOENT {
-        warnc(e, runtime.to_path.string)
+        warnc(e, options.to_path.string)
         throw CmdErr(1, "")
       }
     }
@@ -295,7 +289,7 @@ let info = Mutex<Bool>(false)
        * Case (1).  Target is not a directory.
        */
       if options.args.count > 1 {
-        warnc(Errno.notDirectory, runtime.to_path.string)
+        warnc(Errno.notDirectory, options.to_path.string)
         throw CmdErr(1, "")
       }
 
@@ -324,8 +318,8 @@ let info = Mutex<Bool>(false)
         type = sourceIsDirectory ? .FILE_TO_DIR : .FILE_TO_FILE
       }
 
-      if runtime.have_trailing_slash && type == .FILE_TO_FILE {
-        warnc(to_stat == nil ? Errno.noSuchFileOrDirectory : Errno.notDirectory, runtime.to_path.string)
+      if options.have_trailing_slash && type == .FILE_TO_FILE {
+        warnc(to_stat == nil ? Errno.noSuchFileOrDirectory : Errno.notDirectory, options.to_path.string)
         throw CmdErr(1, "")
       }
     } else {
@@ -371,7 +365,7 @@ let info = Mutex<Bool>(false)
 
     let ftsp : FTSWalker
     do {
-      ftsp = try FTSWalker(path: argv, options: runtime.fts_options, sort: nil)
+      ftsp = try FTSWalker(path: argv, options: options.fts_options, sort: nil)
     } catch {
       warnc(error, "fts_open")
       return true
@@ -415,7 +409,7 @@ let info = Mutex<Bool>(false)
         rootname = curr.name
       }
 
-      var target = runtime.to_path
+      var target = options.to_path
       /// How the target is named by -v (the new directory is shown with a trailing slash).
       var targetName = target.string
 
@@ -456,7 +450,7 @@ let info = Mutex<Bool>(false)
         }
 
         let tail = Array(sourcePath[min(base, sourcePath.count)...])
-        var joined = Array(runtime.to_path.string.utf8)
+        var joined = Array(options.to_path.string.utf8)
         if tail.first != UInt8(ascii: "/") && joined.last != UInt8(ascii: "/") {
           joined.append(UInt8(ascii: "/"))
         }
@@ -567,8 +561,8 @@ let info = Mutex<Bool>(false)
 
       switch curr.statp.type {
         case .symbolicLink:
-          if runtime.fts_options.contains(.LOGICAL) ||
-              (runtime.fts_options.contains(.COMFOLLOW) && curr.level == 0) {
+          if options.fts_options.contains(.LOGICAL) ||
+              (options.fts_options.contains(.COMFOLLOW) && curr.level == 0) {
             /*
              * We asked FTS to follow links but got
              * here anyway, which means the target is

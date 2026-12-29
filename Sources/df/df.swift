@@ -189,7 +189,7 @@ usage: df [--libxo] [-b | -g | -H | -h | -k | -m | -P] [-acIi\(unix2003 ? "" : "
         case ",":
           options.thousands = true
         default:
-          throw CmdErr(64)
+          throw CmdErr(64, showUsage: true)
       }
     }
     options.args = go.remaining

@@ -91,13 +91,13 @@ import Synchronization
         case "?":
           fallthrough
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     
     opts.args = go.remaining
     if opts.args.count < 2 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     
     if opts.Rflag {

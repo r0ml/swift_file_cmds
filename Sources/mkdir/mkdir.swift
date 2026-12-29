@@ -60,7 +60,7 @@ import CMigration
           case "?":
             fallthrough
           default:
-            throw CmdErr(64)
+            throw CmdErr(64, showUsage: true)
         }
       }
     } catch(let e) {
@@ -69,7 +69,7 @@ import CMigration
     
     opts.args = go.remaining
     if opts.args.isEmpty {
-      throw CmdErr(64)
+      throw CmdErr(64, showUsage: true)
     }
     return opts
   }

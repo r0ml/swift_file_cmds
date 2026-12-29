@@ -82,7 +82,7 @@ import CMigration
           options.timeset = true
           options.ts = try timePair(stime_arg1(v))
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     options.args = go.remaining
@@ -133,7 +133,7 @@ import CMigration
     }
 
     if options.args.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     if options.Aflag != 0 {

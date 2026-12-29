@@ -84,7 +84,7 @@ let _PATH_RM = "/bin/rm"
           case "v":
             options.vflg = true
           default:
-            throw CmdErr(64)
+            throw CmdErr(64, showUsage: true)
         }
       }
     } catch(let e) {
@@ -93,7 +93,7 @@ let _PATH_RM = "/bin/rm"
     options.args = go.remaining
 
     if options.args.count < 2 {
-      throw CmdErr(64)
+      throw CmdErr(64, showUsage: true)
     }
     return options
   }
@@ -143,7 +143,7 @@ let _PATH_RM = "/bin/rm"
     if options.hflg {
       if args.count > 2 {
         // (the usage is only printed for a failure to parse the options)
-        throw CmdErr(64)
+        throw CmdErr(64, showUsage: true)
       }
 
       if let tsb, tsb.type == .symbolicLink {
