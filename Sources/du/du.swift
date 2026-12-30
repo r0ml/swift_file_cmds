@@ -122,7 +122,9 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
       do {
         return try go.getopt_long()
       } catch {
-        throw CmdErr(64, error.message)
+        var k = error
+        k.code = 64
+        throw k
       }
     }
 
@@ -133,7 +135,7 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
         case "B":
           options.cblocksize = atoi(v)
           if options.cblocksize <= 0 {
-            throw CmdErr(64, "\(programName): invalid argument to option B: \(v)")
+            throw CmdErr(64, "invalid argument to option B: \(v)", showUsage: true)
           }
         case "H":
           options.Hflag = true
@@ -154,7 +156,7 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
           options.dflag = true
           options.depth = atoi(v)
           if options.depth < 0 {
-            throw CmdErr(64, "\(programName): invalid argument to option d: \(v)")
+            throw CmdErr(64, "invalid argument to option d: \(v)", showUsage: true)
           }
         case "c":
           options.cflag = true
@@ -180,7 +182,7 @@ usage: du [--libxo] [-Aclnx] [-H | -L | -P] [-g | -h | -k | -m]
           let negative = v.hasPrefix("-")
           guard let magnitude = try? expand_number(negative ? String(v.dropFirst()) : v), magnitude != 0,
                 magnitude <= UInt64(Int.max) else {
-            throw CmdErr(64, "\(programName): invalid threshold: \(v)")
+            throw CmdErr(64, "invalid threshold: \(v)", showUsage: true)
           }
           options.threshold = negative ? -Int(magnitude) : Int(magnitude)
           options.threshold_sign = negative ? -1 : 1

@@ -168,7 +168,7 @@ import CMigration
   }
 
   @Test("an illegal option is a usage error") func illegal() async throws {
-    try await run(status: 64, error: rx(#"^df: invalid option -- x\n"#), args: "-x")
+    try await run(status: 64, error: /^df: invalid option -- x/, args: "-x")
     try await run(status: 64, error: usage, args: "-x")
   }
 

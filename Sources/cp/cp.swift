@@ -204,10 +204,6 @@ let info = Mutex<Bool>(false)
       }
     }
 
-    if options.rflag {
-      options.Rflag = true
-    }
-    
     options.fts_options = fts_options
     options.args = go.remaining
     if options.args.count < 2 {
@@ -221,6 +217,11 @@ let info = Mutex<Bool>(false)
     if options.Rflag && options.rflag {
       throw CmdErr(1, "the -R and -r options may not be specified together")
     }
+    
+    if options.rflag {
+      options.Rflag = true
+    }
+    
     if options.lflag && options.sflag {
       throw CmdErr(1, "the -l and -s options may not be specified together")
     }

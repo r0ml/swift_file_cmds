@@ -122,7 +122,9 @@ usage: df [--libxo] [-b | -g | -H | -h | -k | -m | -P] [-acIi\(unix2003 ? "" : "
       do {
         return try go.getopt_long()
       } catch {
-        throw CmdErr(64, error.message)
+        var k = error
+        k.code = 64
+        throw k
       }
     }
 
