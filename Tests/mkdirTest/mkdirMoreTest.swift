@@ -4,7 +4,7 @@
 
 import ShellTesting
 import CMigration
-import Darwin
+import Darwin.POSIX
 
 /// The umask, worked out once (reading it means setting it, which would change it for a child
 /// process started at the same time by a test running in parallel).

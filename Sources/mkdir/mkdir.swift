@@ -146,7 +146,7 @@ import CMigration
    */
   func build(_ path : String, _ omode : FileMode) -> Int {
     let bytes = Array(path.utf8)
-    let oumask = FileMode(0)
+    let oumask = FilePermissions.umask
     var retval = 1
     var first = true
     var last = false
@@ -175,11 +175,10 @@ import CMigration
          * We change the user's umask and then restore it,
          * instead of doing chmod's.
          */
-        let oumask = FileMode.umask
-        FileMode(oumask.rawValue & ~0o300).setUmask()
+        FilePermissions.umask = FilePermissions(rawValue: oumask.rawValue & ~0o300)
         first = false
       }
-      if last { oumask.setUmask() }
+      if last { FilePermissions.umask = oumask }
       do {
         try makeDirectoryNode(pth, last ? omode : FileMode(0o777))
         if options.vflag {
@@ -207,7 +206,7 @@ import CMigration
       } 
       i += 1
     }
-    if !first && !last { oumask.setUmask() }
+    if !first && !last { FilePermissions.umask = oumask }
     return retval
   }
   
