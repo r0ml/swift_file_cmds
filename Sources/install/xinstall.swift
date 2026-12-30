@@ -179,7 +179,7 @@ let BACKUP_SUFFIX = ".old"
           options.metafile = v
         case "m":
           options.haveopt_m = true
-          guard (try? FileMode(parsing: v)) != nil else {
+          guard (try? FilePermissions(parsing: v)) != nil else {
             throw CmdErr(EX_USAGE_CODE, "invalid file mode: \(v)")
           }
           modeChange = v
@@ -222,8 +222,8 @@ let BACKUP_SUFFIX = ".old"
      */
     let directoryType = UInt32(0o040000)
     if let modeChange {
-      let base = FileMode(InstallMode(options.dodir ? directoryType : 0))
-      if let changed = try? FileMode(parsing: modeChange, applyingTo: base) {
+      let base = FilePermissions(rawValue: InstallMode(options.dodir ? directoryType : 0))
+      if let changed = try? FilePermissions(parsing: modeChange, applyingTo: base) {
         options.mode = FilePermissions(rawValue: (changed.rawValue) & UInt16(~directoryType))
       }
     }

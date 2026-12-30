@@ -61,7 +61,7 @@ func volumeSpaceUsed(_ mount : String) -> Result<UInt64, Errno> {
   attrs.volattr = ATTR_VOL_INFO | UInt32(ATTR_VOL_SPACEUSED)
   let size = words.count * MemoryLayout<UInt32>.size
   if getattrlist(mount, &attrs, &words, size, 0) != 0 {
-    return .failure(Errno.lastErrnoValue)
+    return .failure(Errno.current)
   }
   return .success(UInt64(words[1]) | (UInt64(words[2]) << 32))
 }

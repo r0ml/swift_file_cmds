@@ -91,7 +91,7 @@ func setDefaultMode(_ fd : Int32) {
 /// Gives the file an owner; 0 or the error code.
 func setOwner(_ fd : Int32, uid : UInt32, gid : UInt32) throws(Errno) {
   if 0 == fchown(fd, uid, gid) { return }
-  throw Errno.lastErrnoValue
+  throw Errno.current
 }
 
 

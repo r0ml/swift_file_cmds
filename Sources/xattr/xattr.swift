@@ -58,6 +58,9 @@ usage: xattr [-l] [-r] [-s] [-v] [-x] file [file ...]
        xattr -w [-r] [-s] [-x] attr_name attr_value file [file ...]
        xattr -d [-r] [-s] attr_name file [file ...]
        xattr -c [-r] [-s] file [file ...]
+"""
+  
+  var extendedUsage = """
 
 The first form lists the names of all xattrs on the given file(s).
 The second form (-p) prints the value of the xattr attr_name.
@@ -73,52 +76,30 @@ options:
   -s: act on the symbolic link itself rather than what the link points to
   -v: also print filename (automatic with -r and with multiple files)
   -x: attr_value is represented as a hex string for input and output
-
 """
-
-  // MARK: output
-
-  /// Writes bytes to standard output.
-  func emit(_ bytes : [UInt8]) {
-    try? FileDescriptor.standardOutput.writeAllBytes(bytes)
-  }
-
-  func emit(_ s : String) { emit(Array(s.utf8)) }
-
-  /// Writes the message (if there is one) and the usage to standard output, and exits.
-  func usageExit(_ code : Int, _ message : [UInt8]? = nil) -> Never {
-    if let message {
-      emit(message)
-      emit("\n\n")
-    }
-    emit(usage)
-    exit(code)
-  }
 
   // MARK: errors
 
   /// Reports an error on `filename`, which makes the exit status non-zero.
   ///
   /// If the file doesn't exist, that is what is reported, whatever the error was.
-  func print_error(_ filename : String, _ message : String) {
-    let stderr = FileDescriptor.standardError
+  func print_error(_ filename : String, _ attr_name : String?, _ err : POSIXErrno) {
+    var stderr = FileDescriptor.standardError
+    let msg =     if let attr_name, err.errno == Errno.attributeNotFound {
+      "No such xattr: \(attr_name)"
+    } else {
+      "[Errno \(err.code)] \(err.description): '\(filename)'"
+    }
+
     do {
       _ = try FilePath(filename).stat(followTargetSymlink: !options.sflag)
     } catch {
       if error == .noSuchFileOrDirectory {
-        try? stderr.writeAllBytes(Array("\(programName): No such file: \(filename)\n".utf8))
+        print("\(programName): No such file: \(filename)", to: &stderr)
         return
       }
     }
-    try? stderr.writeAllBytes(Array("\(programName): \(message)\n".utf8))
-  }
-
-  func print_errno(_ filename : String, _ attr_name : String?, _ err : Int32) {
-    if let attr_name, err == noSuchAttribute {
-      print_error(filename, "\(filename): No such xattr: \(attr_name)")
-    } else {
-      print_error(filename, "[Errno \(err)] \(POSIXErrno(err).description): '\(filename)'")
-    }
+    print("\(programName): \(filename): \(msg)", to: &stderr)
   }
 
   // MARK: printing
@@ -148,39 +129,40 @@ options:
       let segment_hex = segment.map { hex(Int($0), width: 2) + " " }.joined()
       if options.lflag {
         let padding = String(repeating: " ", count: max(0, incr * 3 - segment_hex.count))
-        emit("\(hex(i, width: 8))  \(segment_hex)\(padding) |\(get_printable_segment(segment))|\n")
+        print("\(hex(i, width: 8))  \(segment_hex)\(padding) |\(get_printable_segment(segment))|")
       } else {
-        emit("\(segment_hex)\n")
+        print("\(segment_hex)")
       }
     }
     if options.lflag {
-      emit("\(hex(attr_value.count, width: 8))\n")
+      print("\(hex(attr_value.count, width: 8))")
     }
   }
 
   func print_one_xattr(_ filename : String, _ attr_name : String, _ attr_value : [UInt8]) {
     let filename_with_prefix = get_filename_prefix(filename)
     // the value is printed as a C string would be: up to the first NUL
-    let text = Array(attr_value.prefix { $0 != 0 })
     if options.lflag {
       if options.xflag {
-        emit("\(filename_with_prefix)\(attr_name):\n")
+        print("\(filename_with_prefix)\(attr_name):")
         print_one_xattr_hex(attr_value)
       } else {
-        emit(Array("\(filename_with_prefix)\(attr_name): ".utf8) + text + [10])
+        let t = String(decoding: attr_value.prefix { $0 != 0 }, as: UTF8.self)
+        print("\(filename_with_prefix)\(attr_name): \(t)")
       }
     } else {
       if options.pflag {
         if options.xflag {
           if !filename_with_prefix.isEmpty {
-            emit("\(filename_with_prefix)\n")
+            print("\(filename_with_prefix)")
           }
           print_one_xattr_hex(attr_value)
         } else {
-          emit(Array(filename_with_prefix.utf8) + text + [10])
+          let t = String(decoding: attr_value.prefix { $0 != 0 }, as: UTF8.self)
+          print(filename_with_prefix + t)
         }
       } else {
-        emit("\(filename_with_prefix)\(attr_name)\n")
+        print("\(filename_with_prefix)\(attr_name)")
       }
     }
   }
@@ -194,7 +176,7 @@ options:
       print_one_xattr(filename, name, value)
       return false
     } catch {
-      print_errno(filename, name, error.code)
+      print_error(filename, name, error)
       return true
     }
   }
@@ -205,7 +187,7 @@ options:
     do {
       names = try attributeNames(of: path, follow: !options.sflag)
     } catch {
-      print_errno(filename, nil, error.code)
+      print_error(filename, nil, error)
       return true
     }
     var failed = false
@@ -225,8 +207,8 @@ options:
       return false
     } catch {
       // Don't print ENOATTR errors when deleting recursively
-      if !options.rflag || error.code != noSuchAttribute {
-        print_errno(filename, name, error.code)
+      if !options.rflag || error.errno != Errno.attributeNotFound {
+        print_error(filename, name, error)
         return true
       }
       return false
@@ -268,7 +250,7 @@ options:
       try setAttribute(of: path, named: name, to: actual_value, follow: !options.sflag)
       return false
     } catch {
-      print_errno(filename, nil, error.code)
+      print_error(filename, nil, error)
       return true
     }
   }
@@ -289,7 +271,7 @@ options:
       is_link = st.type == .symbolicLink
       is_directory = st.type == .directory
     } catch {
-      print_errno(filename, nil, error.rawValue)
+      print_error(filename, nil, POSIXErrno(error))
       return true
     }
 
@@ -299,7 +281,7 @@ options:
         let fd = try FileDescriptor.open(path, .readOnly)
         try? fd.close()
       } catch {
-        print_errno(filename, nil, (error as? Errno ?? .ioError).rawValue)
+        print_error(filename, nil, POSIXErrno(error as? Errno ?? .ioError))
         return true
       }
     }
@@ -309,7 +291,7 @@ options:
       do {
         entries = try path.listDirectory()
       } catch {
-        print_errno(filename, nil, error.code)
+        print_error(filename, nil, error)
         return true
       }
       for e in entries {
@@ -343,20 +325,17 @@ options:
     let go = BSDGetopt_long("hclrspwdvx", long_opts)
     while true {
       let next : (String, String?)?
-      do {
-        next = try go.getopt_long()
-      } catch {
-        // getopt_long() has found something it doesn't understand: say so, then the usage
-        try? FileDescriptor.standardError.writeAllBytes(Array("\(error.message)\n".utf8))
-        usageExit(1, [])
-      }
+      next = try go.getopt_long()
+
       guard let (k, _) = next else { break }
       switch k {
         case "help", "h":
-          usageExit(0)
+          print(usage + "\n" + extendedUsage)
+          throw CmdErr(0)
+
         case "c", "p", "w", "d":
           if let m = opts.main_opt, m != k {
-            usageExit(1, Array("Cannot specify -\(k) with -\(m)".utf8))
+            throw CmdErr(1, "Cannot specify -\(k) with -\(m)", showUsage: true)
           }
           opts.main_opt = k
           switch k {
@@ -376,13 +355,13 @@ options:
         case "x":
           opts.xflag = true
         default:
-          usageExit(1, [])
+          throw CmdErr(1, showUsage: true)
       }
     }
     opts.args = go.remaining
 
     if opts.lflag && (opts.wflag || opts.dflag) {
-      usageExit(1, Array("-l is not allowed with -w or -d".utf8))
+      throw CmdErr(1, "-l is not allowed with -w or -d")
     }
 
     if opts.main_opt == nil {
@@ -392,9 +371,8 @@ options:
 
     if opts.args.count < opts.req_args {
       // (with no main option, the system names the option with the byte 0xFF)
-      let which : [UInt8] = opts.main_opt.map { Array($0.utf8) } ?? [0xFF]
-      usageExit(1, Array("Not enough arguments for option -".utf8) + which
-                + Array(". Expected at least \(opts.req_args) but got \(opts.args.count)".utf8))
+      let which = opts.main_opt ?? "?"
+      throw CmdErr(1, "Not enough arguments for option -\(which). Expected at least \(opts.req_args) but got \(opts.args.count)")
     }
 
     if opts.pflag || opts.wflag || opts.dflag {

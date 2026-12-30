@@ -76,10 +76,10 @@ import CMigration
   }
   
   func runCommand() async throws(CmdErr) {
-    let allAccess = FileMode(0o777)
+    let allAccess = FilePermissions(rawValue: 0o777)
     var omode = allAccess
     if let m = options.mode {
-      guard let change = try? FileMode(parsing: m, applyingTo: allAccess) else {
+      guard let change = try? FilePermissions(parsing: m, applyingTo: allAccess) else {
         throw CmdErr(1, "invalid file mode: \(m)")
       }
       omode = change
@@ -144,7 +144,7 @@ import CMigration
    * Returns 1 if a directory has been created,
    * 2 if it already existed, and 0 on failure.
    */
-  func build(_ path : String, _ omode : FileMode) -> Int {
+  func build(_ path : String, _ omode : FilePermissions) -> Int {
     let bytes = Array(path.utf8)
     let oumask = FilePermissions.umask
     var retval = 1
@@ -180,7 +180,7 @@ import CMigration
       }
       if last { FilePermissions.umask = oumask }
       do {
-        try makeDirectoryNode(pth, last ? omode : FileMode(0o777))
+        try makeDirectoryNode(pth, last ? omode : FilePermissions(rawValue: 0o777))
         if options.vflag {
           print(pth)
         }
@@ -214,12 +214,12 @@ import CMigration
   
   
   /// Makes the directory at `path` with `mode` (before the umask); 0, or the error number.
-  func makeDirectoryNode(_ path : String, _ mode : FileMode) throws(POSIXErrno) {
+  func makeDirectoryNode(_ path : String, _ mode : FilePermissions) throws(POSIXErrno) {
     try FilePath(path).makeDirectory(FilePermissions(rawValue: mode.rawValue))
   }
   
   /// Sets the permissions of the directory at `path` (following a link); 0, or the error number.
-  func changeMode(_ path : String, _ mode : FileMode) throws(POSIXErrno) {
+  func changeMode(_ path : String, _ mode : FilePermissions) throws(POSIXErrno) {
     try FilePath(path).setPermissions(FilePermissions(rawValue: mode.rawValue), followTargetSymlink: true)
   }
 }

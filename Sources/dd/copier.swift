@@ -128,7 +128,7 @@ final class Copier {
           out.fd = try FileDescriptor.open(FilePath(name), .writeOnly, options: oflags, permissions: DEFFILEMODE)
           out.flags.insert(.NOREAD)
         } catch {
-          try die(Errno.lastErrnoValue, name)
+          try die(Errno.current, name)
         }
       }
       if flags.contains(.C_ODIRECT) {

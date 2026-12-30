@@ -119,7 +119,7 @@ import CMigration
 
         case "m":
           do {
-            _ = try FileMode(parsing: v)
+            _ = try FilePermissions(parsing: v)
           } catch {
             throw CmdErr(1, errno: POSIXErrno(error.code, reason: "Cannot set file mode `\(v)'"))
           }
@@ -139,7 +139,7 @@ import CMigration
     options.name = options.args.removeFirst()
 
     // (all read and write, less the umask)
-    options.mode = 0o666 & ~FileMode.umask.rawValue
+    options.mode = 0o666 & ~FilePermissions.umask.rawValue
 
     let tt = options.args.removeFirst()
     switch tt {
@@ -196,10 +196,10 @@ import CMigration
     }
 
     var mode = options.mode
-    if let m = options.modes, let changed = try? FileMode(parsing: m, applyingTo: FileMode(mode)) {
+    if let m = options.modes, let changed = try? FilePermissions(parsing: m, applyingTo: FilePermissions(rawValue: mode)) {
       mode = changed.rawValue
     }
-    let _ = FileMode(0).setUmask()
+    let _ = FilePermissions.umask = FilePermissions(rawValue: 0)
 
     var failure = options.fifo ? createFIFO(options.name, mode) : createNode(options.name, mode, dev)
     if failure != 0 && failure == EEXIST && options.r_flag != 0 {

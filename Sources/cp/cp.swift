@@ -527,7 +527,7 @@ let info = Mutex<Bool>(false)
           }
           /* setfile will fail if writeattr is denied */
           if copyfile(curr.path, target.string, nil, UInt32(COPYFILE_ACL)) < 0 {
-            warnc(Errno.lastErrnoValue, "\(curr.path): unable to copy ACL to \(target)")
+            warnc(Errno.current, "\(curr.path): unable to copy ACL to \(target)")
             rval = true
           }
         } else {
@@ -643,7 +643,7 @@ let info = Mutex<Bool>(false)
           curr.number = (options.pflag || dne) ? 1 : 0
           if !options.Xflag {
             if copyfile(curr.path, target.string, nil, UInt32(COPYFILE_XATTR)) < 0 {
-              warnc(Errno.lastErrnoValue, "\(curr.path): unable to copy extended attributes to \(target)")
+              warnc(Errno.current, "\(curr.path): unable to copy extended attributes to \(target)")
               badcp = true
               rval = true
             }

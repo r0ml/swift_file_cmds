@@ -1,0 +1,7 @@
+// Makes Xcode ad-hoc sign every package executable with get-task-allow so the
+// debugger can attach to the commands. Activated through XCODE_XCCONFIG_FILE
+// (see NOTES in the repo / Scripts/debug.entitlements).
+CODE_SIGN_IDENTITY = -
+CODE_SIGNING_ALLOWED = YES
+CODE_SIGNING_REQUIRED = YES
+CODE_SIGN_ENTITLEMENTS[config=Debug] = /Users/r0ml/AppleOpenSource/swift_file_cmds/Scripts/debug.entitlements

@@ -305,38 +305,32 @@ options:
   }
 
   @Test("--help prints the usage") func helpLong() async throws {
-    try await run(output: usage + "\n", args: "--help")
+    try await run(output: usage+"\n", args: "--help")
   }
 
   @Test("no arguments is an error") func noArgs() async throws {
     // (the system names the option with a garbage byte here, so only the rest is checked)
-    try await run(status: 1, args: [String](), validation: { po in
-      let o = po.data
-      let pre = Array("Not enough arguments for option -".utf8)
-      let post = Array(". Expected at least 1 but got 0\n\nusage:".utf8)
-      #expect(o.starts(with: pre))
-      #expect(Array(o.dropFirst(pre.count + 1)).starts(with: post))
-    })
+    try await run(status: 1, error: /^xattr: Not enough arguments for option -\?\. Expected at least 1 but got 0\n/, args: [String]())
   }
 
   @Test("too few arguments for -p, -w and -d") func tooFew() async throws {
-    try await run(status: 1, output: /^Not enough arguments for option -p\. Expected at least 2 but got 1\n\nusage:/, args: "-p", "a")
-    try await run(status: 1, output: /^Not enough arguments for option -w\. Expected at least 3 but got 2\n\nusage:/, args: "-w", "a", "b")
-    try await run(status: 1, output: /^Not enough arguments for option -d\. Expected at least 2 but got 1\n\nusage:/, args: "-d", "a")
-    try await run(status: 1, output: /^Not enough arguments for option -c\. Expected at least 1 but got 0\n\nusage:/, args: "-c")
+    try await run(status: 1, error: /^xattr: Not enough arguments for option -p\. Expected at least 2 but got 1\n/, args: "-p", "a")
+    try await run(status: 1, error: /^xattr: Not enough arguments for option -w\. Expected at least 3 but got 2\n/, args: "-w", "a", "b")
+    try await run(status: 1, error: /^xattr: Not enough arguments for option -d\. Expected at least 2 but got 1\n/, args: "-d", "a")
+    try await run(status: 1, error: /^xattr: Not enough arguments for option -c\. Expected at least 1 but got 0\n/, args: "-c")
   }
 
   @Test("the main options can't be mixed") func mixed() async throws {
-    try await run(status: 1, output: /^Cannot specify -d with -c\n\nusage:/, args: "-cd", "f")
-    try await run(status: 1, output: /^Cannot specify -w with -p\n\nusage:/, args: "-pw", "f")
+    try await run(status: 1, error: /^xattr: Cannot specify -d with -c\n/, args: "-cd", "f")
+    try await run(status: 1, error: /^xattr: Cannot specify -w with -p\n/, args: "-pw", "f")
   }
 
   @Test("-l can't be used with -w or -d") func longWithWrite() async throws {
-    try await run(status: 1, output: /^-l is not allowed with -w or -d\n\nusage:/, args: "-lw", "a", "b", "f")
-    try await run(status: 1, output: /^-l is not allowed with -w or -d\n\nusage:/, args: "-ld", "a", "f")
+    try await run(status: 1, error: /^xattr: -l is not allowed with -w or -d\n/, args: "-lw", "a", "b", "f")
+    try await run(status: 1, error: /^xattr: -l is not allowed with -w or -d\n/, args: "-ld", "a", "f")
   }
 
   @Test("an unknown option is an error") func badOption() async throws {
-    try await run(status: 1, output: /^\n\nusage:/, error: "xattr: invalid option -- z\n", args: "-z", "f")
+    try await run(status: 1, error: /^xattr\: invalid option -- z/ , args: "-z", "f")
   }
 }

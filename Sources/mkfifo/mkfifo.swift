@@ -38,7 +38,7 @@ import CMigration
 
 
 @main struct mkfifo : ShellCommand {
-  let BASEMODE = FileMode(0o666)
+  let BASEMODE = FilePermissions(rawValue: 0o666)
   
   struct CommandOptions {
     var f_mode = false
@@ -70,14 +70,14 @@ import CMigration
   }
 
   func runCommand() async throws(CmdErr) {
-    var fifomode = FileMode(0)
+    var fifomode = FilePermissions(rawValue: 0)
     /* The default mode is the value of the bitwise inclusive or of
      S_IRUSR, S_IWUSR, S_IRGRP, S_IWGRP, S_IROTH, and S_IWOTH
      modified by the file creation mask */
 
     if options.f_mode {
       do {
-        fifomode = try FileMode(parsing: options.modestr, applyingTo: BASEMODE)
+        fifomode = try FilePermissions(parsing: options.modestr, applyingTo: BASEMODE)
       } catch {
         if error.code != 0 {
           throw CmdErr(1, errno: POSIXErrno(error.code, reason: "setmode"))
@@ -86,9 +86,9 @@ import CMigration
       }
     }
 
-    let maskbits = FileMode(0).setUmask().rawValue	/* now must disable umask so -m mode won't be masked again */
+    let maskbits = FilePermissions.umask	/* now must disable umask so -m mode won't be masked again */
     if !options.f_mode {
-      fifomode = FileMode(BASEMODE.rawValue & ~maskbits)
+      fifomode = FilePermissions(rawValue: BASEMODE.rawValue & ~maskbits.rawValue)
     }
 
     var exitval = 0

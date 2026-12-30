@@ -176,7 +176,7 @@ extension cp {
       if clonefile(entp.path, topp.string, 0) == 0 {
         return false
       }
-      let e = Errno.lastErrnoValue
+      let e = Errno.current
       if e != Errno.notSupported {
         warnc(e, "\(topp): clonefile failed")
         return true
@@ -296,7 +296,7 @@ extension cp {
       }
       if let cpfs = copyfile_state_alloc() {
         let ret = fcopyfile(from_fd.rawValue, to_fd.rawValue, cpfs, cpflags)
-        let e = Errno.lastErrnoValue
+        let e = Errno.current
         copyfile_state_free(cpfs)
         if ret != 0 {
           warnc(e, "\(topp): fcopyfile failed")
@@ -490,7 +490,7 @@ extension cp {
       var chownError : Errno? = nil
       if let fd {
         if fchown(fd.rawValue, fs.userID.rawValue, fs.groupID.rawValue) != 0 {
-          chownError = Errno.lastErrnoValue 
+          chownError = Errno.current 
         }
       } else {
         do {

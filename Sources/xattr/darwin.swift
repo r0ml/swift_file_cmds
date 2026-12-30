@@ -7,9 +7,6 @@
 import CMigration
 import Darwin
 
-/// The error number for an extended attribute that isn't there.
-let noSuchAttribute : Int32 = ENOATTR
-
 /// The names of the extended attributes of `path`.
 ///
 /// A symbolic link is looked through unless `follow` is false.

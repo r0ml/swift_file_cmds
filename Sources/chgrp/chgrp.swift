@@ -134,7 +134,6 @@ let siginfo = Mutex<Bool>(false)
   }
 
   func runCommand() async throws(CmdErr) {
-    var args = options.args
     
     // Record each SIGINFO (control-T) so the walk below can report on the next file it visits.
     let watcher = Task {
@@ -146,7 +145,7 @@ let siginfo = Mutex<Bool>(false)
 
     let ftsp : FTSWalker
     do {
-      ftsp = try FTSWalker(path: args, options: options.fts_options, sort: nil)
+      ftsp = try FTSWalker(path: options.args, options: options.fts_options, sort: nil)
     } catch let e {
       throw CmdErr(1, "\(e)")
     }

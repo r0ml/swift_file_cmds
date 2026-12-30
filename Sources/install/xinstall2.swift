@@ -94,7 +94,7 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
   func do_link(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws {
     if let target_sb {
       guard let tmpl = try quiet_mktemp("\(to_name).inst.XXXXXX") else {
-        try quit(EX_OSERR_CODE, POSIXErrno(Errno.lastErrnoValue), "\(to_name).inst.XXXXXX: mktemp")
+        try quit(EX_OSERR_CODE, POSIXErrno(Errno.current), "\(to_name).inst.XXXXXX: mktemp")
       }
       try hardLink(from_name, to: tmpl)
         if target_sb.kind == .directory {
@@ -134,7 +134,7 @@ func quit(_ status : Int, _ code : POSIXErrno, _ message : String) throws(CmdErr
   func do_symlink(_ from_name : String, _ to_name : String, _ target_sb : NodeStat?) throws(CmdErr) {
     if let target_sb {
       guard let tmpl = try quiet_mktemp("\(to_name).inst.XXXXXX") else {
-        try quit(EX_OSERR_CODE, POSIXErrno(Errno.lastErrnoValue), "\(to_name).inst.XXXXXX: mktemp")
+        try quit(EX_OSERR_CODE, POSIXErrno(Errno.current), "\(to_name).inst.XXXXXX: mktemp")
       }
 
       do {

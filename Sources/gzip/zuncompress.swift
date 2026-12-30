@@ -109,7 +109,7 @@ final class s_zstate {
       var more = [UInt8](repeating: 0, count: count - result.count)
       let n = gzip.read_retry(fp.rawValue, &more, more.count)
       if n < 0 {
-        error = Errno.lastErrnoValue
+        error = Errno.current
       } else {
         result += more.prefix(n)
       }

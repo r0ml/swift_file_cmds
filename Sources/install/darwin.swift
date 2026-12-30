@@ -101,7 +101,7 @@ func makeTemporaryFile(_ template : String) throws(Errno) -> (result : FileDescr
   let fd = mkstemp(&chars)
   let bytes = chars.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
   let path = String(decoding: bytes, as: UTF8.self)
-  if fd < 0 { throw Errno.lastErrnoValue }
+  if fd < 0 { throw Errno.current }
   return (FileDescriptor(rawValue: fd), path)
 }
 
@@ -134,19 +134,19 @@ func writeDescriptor(_ fd : FileDescriptor, from buffer : [UInt8], count : Int) 
 
 /// Makes the file's data safe on disk (`fsync(2)`); 0 when that worked, or the error code.
 func syncDescriptor(_ fd : FileDescriptor) throws(Errno) {
-  if fsync(fd.rawValue) == -1 { throw Errno.lastErrnoValue }
+  if fsync(fd.rawValue) == -1 { throw Errno.current }
 }
 
 /// Copies the data of a file, as sparse as it was (`fcopyfile(3)`); 0 when that worked, or the error code.
 func copyData(from : FileDescriptor, to : FileDescriptor) throws(Errno) {
   if 0 != fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_DATA | COPYFILE_DATA_SPARSE)) {
-    throw Errno.lastErrnoValue
+    throw Errno.current
   }
 }
 
 /// Copies the extended attributes of a file (`fcopyfile(3)`); 0 when that worked, or the error code.
 func copyExtendedAttributes(from : FileDescriptor, to : FileDescriptor) throws(Errno) {
-  if 0 != fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_XATTR)) { throw Errno.lastErrnoValue }
+  if 0 != fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_XATTR)) { throw Errno.current }
 }
 
 /// Copies the ACL of a file (`fcopyfile(3)`); 0 when that worked, or the error code.
@@ -154,22 +154,22 @@ func copyACL(from : FileDescriptor, to : FileDescriptor) throws(Errno) {
   if 0 == fcopyfile(from.rawValue, to.rawValue, nil, UInt32(COPYFILE_ACL)) {
     return
   }
-  throw Errno.lastErrnoValue
+  throw Errno.current
 }
 
 // MARK: changing things (each is 0 when it worked, or the error code)
 
 func hardLink(_ from : String, to : String) throws(Errno) {
   if link(from, to) == 0 { return }
-  throw Errno.lastErrnoValue }
+  throw Errno.current }
 func symbolicLink(_ contents : String, at path : String) throws(Errno) {
   if 0 == symlink(contents, path) { return }
-  throw Errno.lastErrnoValue
+  throw Errno.current
 }
 
 func changeOwner(_ fd : FileDescriptor, uid : UInt32, gid : UInt32) throws(Errno) {
   if 0 == fchown(fd.rawValue, uid, gid) { return }
-  throw Errno.lastErrnoValue
+  throw Errno.current
 }
 
 
@@ -183,7 +183,7 @@ func lockDescriptor(_ fd : FileDescriptor, unlock : Bool) throws(Errno) {
   lock.l_len = 0
   lock.l_whence = Int16(SEEK_SET)
   lock.l_type = Int16(unlock ? F_UNLCK : F_WRLCK)
-  if fcntl(fd.rawValue, F_SETLKW, &lock) == -1 { throw Errno.lastErrnoValue }
+  if fcntl(fd.rawValue, F_SETLKW, &lock) == -1 { throw Errno.current }
 }
 
 /// Opens the log to add to, making it if it isn't there.
