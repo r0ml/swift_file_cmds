@@ -80,7 +80,7 @@ import CMigration
         fifomode = try FileMode(parsing: options.modestr, applyingTo: BASEMODE)
       } catch {
         if error.code != 0 {
-          throw CmdErr(1, errno: POSIXErrno(error.code, reason: "setnode"))
+          throw CmdErr(1, errno: POSIXErrno(error.code, reason: "setmode"))
         }
         throw CmdErr(1, "invalid file mode: \(options.modestr)")
       }

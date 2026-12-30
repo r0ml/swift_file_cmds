@@ -158,8 +158,9 @@ func takeInfo() -> Bool {
             throw CmdErr(1, showUsage: true)
         }
       }
-    } catch(let e) {
-      throw CmdErr(64, e.message)
+    } catch(var e) {
+      e.code = 64
+      throw e
     }
     
     options.args = go.remaining
