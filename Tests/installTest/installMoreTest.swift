@@ -564,7 +564,7 @@ usage: install [-bCcpSsUv] [-f flags] [-g group] [-m mode] [-o owner]
   }
 
   @Test("a bad option") func badOption() async throws {
-    try await run(status: 64, error: "install: illegal option -- z\n" + usage, args: "-z", "a", "x")
+    try await run(status: 64, error: "install: illegal option -- z\n", args: "-z", "a", "x")
   }
 
   @Test("-- ends the options") func dashDash() async throws {

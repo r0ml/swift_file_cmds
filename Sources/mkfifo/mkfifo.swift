@@ -87,6 +87,7 @@ import CMigration
     }
 
     let maskbits = FilePermissions.umask	/* now must disable umask so -m mode won't be masked again */
+    FilePermissions.umask = FilePermissions(rawValue: 0)
     if !options.f_mode {
       fifomode = FilePermissions(rawValue: BASEMODE.rawValue & ~maskbits.rawValue)
     }

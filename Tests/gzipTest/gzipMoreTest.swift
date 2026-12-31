@@ -13,11 +13,13 @@ import Darwin
   let hello = "hello hello hello\n"
 
   let usageText = #"""
-Apple gzip \d+(\.\d+)*
-usage: gzip \[-123456789acdfhklLNnqrtVv\] \[-S \.suffix\] \[<file> \[<file> \.\.\.\]\]
- -1 --fast            fastest \(worst\) compression
+usage: gzip [-123456789acdfhklLNnqrtVv] [-S .suffix] [<file> [<file> ...]]
+
 """#
 
+  //  -1 --fast            fastest \(worst\) compression
+
+  
   // MARK: helpers
 
   /// The contents of a file in the test's resources.
@@ -771,14 +773,14 @@ usage: gzip \[-123456789acdfhklLNnqrtVv\] \[-S \.suffix\] \[<file> \[<file> \.\.
   // MARK: options
 
   @Test("options that aren't") func badOptions() async throws {
-    try await run(status: 0, error: Regex("gzip: invalid option -- z\n" + usageText), args: "-z")
-    try await run(status: 0, error: Regex("gzip: unrecognized option `--bogus'\n" + usageText), args: "--bogus")
-    try await run(status: 0, error: Regex("gzip: option requires an argument -- S\n" + usageText), args: "-S")
+    try await run(status: 1, error: "gzip: invalid option -- z\n" + usageText, args: "-z")
+    try await run(status: 1, error: "gzip: unrecognized option `--bogus'\n" + usageText, args: "--bogus")
+    try await run(status: 1, error: "gzip: option requires an argument -- S\n" + usageText, args: "-S")
   }
 
   @Test("-h gives the usage") func help() async throws {
-    try await run(status: 0, output: "", error: Regex(usageText), args: "-h")
-    try await run(status: 0, output: "", error: Regex(usageText), args: "--help")
+    try await run(status: 0, output: usageText, args: "-h")
+    try await run(status: 0, output: usageText, args: "--help")
   }
 
   @Test("-V gives the version") func version() async throws {
@@ -805,7 +807,7 @@ usage: gzip \[-123456789acdfhklLNnqrtVv\] \[-S \.suffix\] \[<file> \[<file> \.\.
   }
 
   @Test("a bad option in GZIP") func environmentBad() async throws {
-    try await run(status: 0, error: Regex("gzip: invalid option -- z\n" + usageText), args: "-n", env: ["GZIP": "-z"])
+    try await run(status: 1, error: "gzip: invalid option -- z\n" + usageText, args: "-n", env: ["GZIP": "-z"])
   }
 
   @Test("an empty GZIP") func environmentEmpty() async throws {

@@ -235,67 +235,63 @@ import zlib
     let OPT_LIST = "123456789acdfhklLNnqrS:tVv"
 
     let go = BSDGetopt_long(OPT_LIST, longopts, prepend + CommandLine.arguments.dropFirst() )
-    do throws(CmdErr) {
-      while let (k, v) = try go.getopt_long() {
-        switch k {
-          case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-            options.numflag = Int(k) ?? 6
-          case "fast":
-            options.numflag = 1
-          case "best":
-            options.numflag = 9
-          case "c", "stdout", "to-stdout":
-            options.cflag = true
-          case "d", "decompress", "uncompress":
-            options.dflag = true
-          case "l", "list":
-            options.lflag = true
-            options.dflag = true
-          case "V", "version":
-            display_version()
-          case "a", "ascii":
-            warnx("option --ascii ignored on this system")
-          case "f", "force":
-            options.fflag = true
-          case "k", "keep":
-            options.kflag = true
-          case "L", "license":
-            display_license()
-          case "N", "name":
-            options.nflag = false
-            options.Nflag = true
-          case "n", "no-name":
-            options.nflag = true
-            options.Nflag = false
-          case "q", "quiet":
-            options.qflag = true
-          case "r", "recursive":
-            options.rflag = true
-          case "S", "suffix":
-            let len = v.utf8.count
-            if len != 0 {
-              if len > Self.SUFFIX_MAXLEN {
-                throw CmdErr(1, "incorrect suffix: '\(v)': too long")
-              }
-              options.suffixes[0].zipped = v
-            } else {
-              options.suffixes[options.suffixes.count - 1].zipped = ""
+    while let (k, v) = try go.getopt_long() {
+      switch k {
+        case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+          options.numflag = Int(k) ?? 6
+        case "fast":
+          options.numflag = 1
+        case "best":
+          options.numflag = 9
+        case "c", "stdout", "to-stdout":
+          options.cflag = true
+        case "d", "decompress", "uncompress":
+          options.dflag = true
+        case "l", "list":
+          options.lflag = true
+          options.dflag = true
+        case "V", "version":
+          display_version()
+        case "a", "ascii":
+          warnx("option --ascii ignored on this system")
+        case "f", "force":
+          options.fflag = true
+        case "k", "keep":
+          options.kflag = true
+        case "L", "license":
+          display_license()
+        case "N", "name":
+          options.nflag = false
+          options.Nflag = true
+        case "n", "no-name":
+          options.nflag = true
+          options.Nflag = false
+        case "q", "quiet":
+          options.qflag = true
+        case "r", "recursive":
+          options.rflag = true
+        case "S", "suffix":
+          let len = v.utf8.count
+          if len != 0 {
+            if len > Self.SUFFIX_MAXLEN {
+              throw CmdErr(1, "incorrect suffix: '\(v)': too long")
             }
-          case "t", "test":
-            options.cflag = true
-            options.tflag = true
-            options.dflag = true
-          case "v", "verbose":
-            options.vflag = true
-          default:
-            quitWithUsage()
-        }
+            options.suffixes[0].zipped = v
+          } else {
+            options.suffixes[options.suffixes.count - 1].zipped = ""
+          }
+        case "t", "test":
+          options.cflag = true
+          options.tflag = true
+          options.dflag = true
+        case "v", "verbose":
+          options.vflag = true
+        case "h", "help":
+          print(usage)
+          throw CmdErr(0)
+        default:
+          throw CmdErr(1, showUsage: true)
       }
-    } catch {
-      if !error.message.isEmpty {
-        printError(error.message)
-      }
-      quitWithUsage()
     }
     options.args = go.remaining
 
